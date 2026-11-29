@@ -2,6 +2,17 @@
 
 Versions of the engine, `references/agent_runbooks.py`, named `runbook.py` before 2.0.0. A major version changes the `flow.py` API and says what to change in an existing `flow.py`. Each release is tagged `agent-runbook-authoring/v<version>`.
 
+## 2.4.0
+
+A call can run in the executor session of an earlier call, or in a fork of it, in place of a new subagent. No change is required in an existing `flow.py`. A runbook takes the new Execution rules from `references/template.md`, and one that declares the engine from PyPI raises its pin to `agent-runbooks>=2.4.0,<3`.
+
+- `yield continue_session(impl, fix())` sends the step's message into the session of the call `impl` is the result of: the coder fixes in the session that wrote the code. `fork_session(impl, fix())` asks for a new session that starts with a copy of that one, so branches of a `parallel` can each start from the same conversation.
+- When the orchestrator cannot do it, it launches a new subagent with the same message and records the reply with `reply <call> --new-session`. `flow.py` prints that command under the launch.
+- One session runs one call at a time: two calls into one session at once stop the command as a defect of `flow.py`. Forks of one session launch together.
+- `state.json` stays format 2, with six new keys on a step's record. `progress.md` and the viewer say which session a call ran in or forked.
+
+The rules in full: Sessions in [`references/flow-language.md`](references/flow-language.md).
+
 ## 2.3.0
 
 A step can be declared without an executor: the orchestrator then launches it on the model its own settings pick. No change is required in an existing `flow.py`. A runbook takes the new Execution rules from `references/template.md`, and one that declares the engine from PyPI and has a step without an executor raises its pin to `agent-runbooks>=2.3.0,<3`.

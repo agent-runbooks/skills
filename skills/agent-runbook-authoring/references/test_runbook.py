@@ -19,11 +19,29 @@ import time
 import unittest
 import urllib.parse
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
 import agent_runbooks
-from agent_runbooks import Executor, Runbook, StepFailed, address, end, files, foreach, parallel
+from agent_runbooks import (
+    Executor,
+    Runbook,
+    StepFailed,
+    address,
+    continue_session,
+    end,
+    files,
+    foreach,
+    fork_session,
+    parallel,
+)
+
+# What the reply command of a call that continues or forks a session ends with.
+REPLY_ARGS = (
+    "--session '<the id your tool gave this subagent, or leave the flag out if it gave none>' "
+    "'<the last JSON object of its message>'"
+)
 
 
 class RunbookTestCase(unittest.TestCase):
@@ -73,7 +91,7 @@ class RunbookTestCase(unittest.TestCase):
         self.assertEqual(code, 0)
         label = None
         for line in out.getvalue().splitlines():
-            launch = re.match(r'launch step `([^`]+)`', line)
+            launch = re.match(r'(?:launch|send) step `([^`]+)`', line)
             if launch:
                 label = launch.group(1)
                 self.messages[label] = []
@@ -125,7 +143,7 @@ class RunbookTestCase(unittest.TestCase):
 
     @staticmethod
     def launched(out: str) -> list[str]:
-        return re.findall(r'^launch step `([^`]+)`', out, re.MULTILINE)
+        return re.findall(r'^(?:launch|send) step `([^`]+)`', out, re.MULTILINE)
 
     @staticmethod
     def asked(out: str) -> list[str]:
@@ -1158,6 +1176,12 @@ class StartTest(RunbookTestCase):
                         'started_at': '2026-10-03T10:00:00Z',
                         'ended_at': None,
                         'invalid_replies': [],
+                        'continue_session': None,
+                        'fork_session': None,
+                        'session': None,
+                        'new_session': False,
+                        'session_gone': False,
+                        'session_id': None,
                     }
                 ],
             },
@@ -1233,7 +1257,8 @@ class StartTest(RunbookTestCase):
     def test_bad_commands(self) -> None:
         self.start(self.rb)
         self.assertIn("unknown command 'bogus'", self.fails(self.rb, 'bogus'))
-        self.assertIn("usage: flow.py <run> reply <call> '<reply JSON>'", self.fails(self.rb, 'reply', 'main/first'))
+        usage = "usage: flow.py <run> reply <call> [--new-session] [--session <id>] '<reply JSON>'"
+        self.assertIn(usage, self.fails(self.rb, 'reply', 'main/first'))
         self.assertIn('no call nope in state.json', self.fails(self.rb, 'reply', 'nope', '{}'))
         self.assertIn('no call main/first@2 in state.json', self.fails(self.rb, 'reply', 'main/first@2', '{}'))
         self.reply(self.rb, 'main/first')
@@ -1939,6 +1964,490 @@ class CorrectionTest(RunbookTestCase):
         self.assertEqual(self.call(fresh).strip(), 'still running: `main/checks`')
         self.call(fresh, 'interrupted', 'main/checks')
         self.assertIn('did not pass the check', self.call(fresh, 'reply', 'main/checks@2', 'garbage'))
+
+
+class SessionTest(RunbookTestCase):
+    DONE = '{"status": "done"}'
+
+    def flow(self, body: Callable[..., Any]) -> Runbook:
+        """A runbook whose flow is body(ctx, s): s holds steps `implement` and `fix` of one executor, a human step
+        `ask`, and the other executor as `light`."""
+
+        def declare(rb: Runbook) -> None:
+            strong, light = executors(rb)
+            s = SimpleNamespace(
+                implement=rb.step('implement', executor=strong, prompt='prompts/a.md'),
+                fix=rb.step('fix', executor=strong, prompt='prompts/b.md'),
+                ask=rb.human('ask', question='Go on?'),
+                light=light,
+            )
+
+            @rb.flow
+            def main(ctx):
+                return (yield from body(ctx, s))
+
+        return self.runbook(declare)
+
+    @staticmethod
+    def chain(ctx, s):
+        last = yield s.implement()
+        for _ in range(3):
+            last = yield continue_session(last, s.fix())
+        return end('ready')
+
+    @staticmethod
+    def always_first(ctx, s):
+        first = yield s.implement()
+        for _ in range(3):
+            yield continue_session(first, s.fix())
+        return end('ready')
+
+    @staticmethod
+    def variants(ctx, s):
+        first = yield s.implement()
+        v = yield parallel(
+            'variants',
+            a=fork_session(first, s.fix(approach='minimal')),
+            b=fork_session(first, s.fix(approach='rewrite')),
+        )
+        yield continue_session(v.a, s.fix())
+        return end('ready')
+
+    def sessions(self, label: str) -> dict[str, object]:
+        record = self.record(label)
+        return {key: record[key] for key in agent_runbooks.SESSION_KEYS if record[key]}
+
+    def log(self) -> list[str]:
+        return self.progress().split('## Log\n\n')[1].splitlines()
+
+    def test_a_call_goes_into_the_session_of_the_launch_that_opened_it(self) -> None:
+        rb = self.flow(self.chain)
+        self.start(rb)
+        out = self.call(rb, 'reply', 'main/implement', '--session', 'agent-1', self.DONE)
+        reply = f'{self.cmd} {self.run_dir} reply main/fix'
+        self.assertEqual(
+            out.splitlines(),
+            [
+                'send step `main/fix` as a follow-up message into the session of `main/implement`, id `agent-1`, not '
+                'as a new launch, executor `strong`: Strong model',
+                '--- message ---',
+                f'Read {self.here}/prompts/common.md, then {self.here}/prompts/b.md, and do what they say.',
+                'repo: /repo',
+                f'run: {self.run_dir}',
+                f'reply schema: {self.run_dir}/schemas/01-fix.json',
+                '--- end of message ---',
+                f'when it finishes: {reply} {REPLY_ARGS}',
+                'if that session is gone, or your tool cannot send a message to a subagent that has finished, launch '
+                f'the step as a new subagent with the same message. Record its reply with: {reply} --new-session '
+                f'{REPLY_ARGS}',
+            ],
+        )
+        self.assertEqual(self.sessions('main/implement'), {'session_id': 'agent-1'})
+        self.assertEqual(self.sessions('main/fix'), {'continue_session': 'main/implement', 'session': 'main/implement'})
+        out = self.call(rb, 'reply', 'main/fix', self.DONE)
+        self.assertIn('into the session of `main/implement`, id `agent-1`,', out)
+        self.assertEqual(self.sessions('main/fix#2'), {'continue_session': 'main/fix', 'session': 'main/implement'})
+        # main/fix#2 ran in the session main/implement opened, so the id it reports is that session's.
+        self.call(rb, 'reply', 'main/fix#2', '--session', 'agent-9', self.DONE)
+        self.assertEqual(self.sessions('main/implement'), {'session_id': 'agent-9'})
+        self.assertNotIn('session_id', self.sessions('main/fix#2'))
+        self.assertEqual(
+            self.log()[1:],
+            [
+                '- main/implement: {"status": "done"}',
+                '- main/fix: launched into the session of main/implement',
+                '- main/fix: {"status": "done"}',
+                '- main/fix#2: launched into the session of main/implement',
+                '- main/fix#2: {"status": "done"}',
+                '- main/fix#3: launched into the session of main/implement',
+            ],
+        )
+
+    def test_a_call_that_ran_as_a_new_subagent_opens_the_session_the_chain_goes_on_in(self) -> None:
+        rb = self.flow(self.chain)
+        self.start(rb)
+        out = self.call(rb, 'reply', 'main/implement', self.DONE)
+        self.assertIn('into the session of `main/implement`, not as a new launch', out)
+        out = self.call(rb, 'reply', 'main/fix', '--new-session', '--session', 'agent-2', self.DONE)
+        self.assertEqual(
+            self.sessions('main/fix'),
+            {'continue_session': 'main/implement', 'new_session': True, 'session_id': 'agent-2'},
+        )
+        self.assertEqual(self.sessions('main/implement'), {'session_gone': True})
+        self.assertIn(
+            'send step `main/fix#2` as a follow-up message into the session of `main/fix`, id `agent-2`,', out
+        )
+        self.assertEqual(self.sessions('main/fix#2'), {'continue_session': 'main/fix', 'session': 'main/fix'})
+        self.assertEqual(
+            self.log()[3:],
+            [
+                '- main/fix: ran as a new subagent, the session of main/implement could not be continued',
+                '- main/fix: {"status": "done"}',
+                '- main/fix#2: launched into the session of main/fix',
+            ],
+        )
+
+    def test_nothing_more_is_sent_into_a_session_that_could_not_be_continued(self) -> None:
+        rb = self.flow(self.always_first)
+        self.start(rb)
+        self.call(rb, 'reply', 'main/implement', self.DONE)
+        out = self.call(rb, 'reply', 'main/fix', '--new-session', self.DONE)
+        self.assertEqual(
+            out.splitlines()[0], 'launch step `main/fix#2` as a new subagent, executor `strong`: Strong model'
+        )
+        self.assertEqual(
+            out.splitlines()[-1], f"when it finishes: {self.cmd} {self.run_dir} reply 'main/fix#2' {REPLY_ARGS}"
+        )
+        self.assertEqual(self.sessions('main/fix#2'), {'continue_session': 'main/implement', 'new_session': True})
+        # A repeated --new-session adds no second line to the log.
+        self.call(rb, 'reply', 'main/fix#2', '--new-session', self.DONE)
+        self.assertEqual(
+            self.log()[3:],
+            [
+                '- main/fix: ran as a new subagent, the session of main/implement could not be continued',
+                '- main/fix: {"status": "done"}',
+                '- main/fix#2: launched as a new subagent, the session of main/implement takes no more messages',
+                '- main/fix#2: {"status": "done"}',
+                '- main/fix#3: launched as a new subagent, the session of main/implement takes no more messages',
+            ],
+        )
+
+    def test_calls_fork_one_session_together(self) -> None:
+        rb = self.flow(self.variants)
+        self.start(rb)
+        out = self.call(rb, 'reply', 'main/implement', '--session', 'agent-1', self.DONE)
+        self.assertEqual(self.launched(out), ['main/variants/a', 'main/variants/b'])
+        reply = f'{self.cmd} {self.run_dir} reply main/variants/a'
+        self.assertEqual(
+            out.splitlines()[:2],
+            [
+                '2 steps to launch together, in one turn:',
+                '',
+            ],
+        )
+        block = out.split('\n\n')[1].splitlines()
+        self.assertEqual(
+            block[0],
+            'launch step `main/variants/a` as a fork of the session of `main/implement`, id `agent-1`, a new session '
+            'that starts with a copy of that conversation, executor `strong`: Strong model',
+        )
+        self.assertIn('approach: minimal', block)
+        self.assertEqual(
+            block[-2:],
+            [
+                f'when it finishes: {reply} {REPLY_ARGS}',
+                'if that session is gone, or your tool cannot fork a session, launch the step as a new subagent with '
+                f'the same message. Record its reply with: {reply} --new-session {REPLY_ARGS}',
+            ],
+        )
+        self.assertEqual(self.sessions('main/variants/a'), {'fork_session': 'main/implement'})
+        # A fork that could not be made says nothing of the session it was to copy: that one still takes messages.
+        self.call(rb, 'reply', 'main/variants/a', '--new-session', '--session', 'agent-2', self.DONE)
+        self.assertEqual(
+            self.sessions('main/variants/a'),
+            {'fork_session': 'main/implement', 'new_session': True, 'session_id': 'agent-2'},
+        )
+        self.assertEqual(self.sessions('main/implement'), {'session_id': 'agent-1'})
+        out = self.call(rb, 'reply', 'main/variants/b', '--session', 'agent-3', self.DONE)
+        self.assertEqual(self.sessions('main/variants/b'), {'fork_session': 'main/implement', 'session_id': 'agent-3'})
+        # Branch a ran as a new subagent, and the call that continues it goes into that subagent's session.
+        self.assertIn(
+            'send step `main/fix` as a follow-up message into the session of `main/variants/a`, id `agent-2`,', out
+        )
+        self.assertEqual(
+            self.log()[2:],
+            [
+                '- main/variants/a: launched as a fork of the session of main/implement',
+                '- main/variants/b: launched as a fork of the session of main/implement',
+                '- main/variants/a: ran as a new subagent, the session of main/implement could not be forked',
+                '- main/variants/a: {"status": "done"}',
+                '- main/variants/b: {"status": "done"}',
+                '- main/fix: launched into the session of main/variants/a',
+            ],
+        )
+
+    def test_a_fork_needs_the_session_it_copies_only_at_launch(self) -> None:
+        def body(ctx, s):
+            first = yield s.implement()
+
+            def quick(ctx):
+                yield fork_session(first, s.fix())
+                yield continue_session(first, s.fix())
+
+            yield parallel('both', quick=quick, slow=fork_session(first, s.fix()))
+            return end('ready')
+
+        rb = self.flow(body)
+        self.start(rb)
+        self.call(rb, 'reply', 'main/implement', self.DONE)
+        out = self.call(rb, 'reply', 'main/both/quick/fix', self.DONE)
+        self.assertEqual(self.launched(out), ['main/both/quick/fix#2'])
+        self.assertEqual(self.sessions('main/both/quick/fix#2')['session'], 'main/implement')
+        # A fork of a session a call runs in would copy it mid-turn.
+        rb = self.flow(self.variants_after_continue)
+        shutil.rmtree(self.run_dir)
+        self.start(rb)
+        self.call(rb, 'reply', 'main/implement', self.DONE)
+        self.assertIn(
+            '`main/both/a` continues the session of `main/implement` while `main/both/b/fix` forks it',
+            self.fails(rb, 'reply', 'main/both/b/implement', self.DONE),
+        )
+
+    @staticmethod
+    def variants_after_continue(ctx, s):
+        first = yield s.implement()
+
+        def late(ctx):
+            yield s.implement()
+            yield fork_session(first, s.fix())
+
+        yield parallel('both', a=continue_session(first, s.fix()), b=late)
+        return end('ready')
+
+    def test_a_session_that_takes_no_messages_is_still_forked(self) -> None:
+        def body(ctx, s):
+            first = yield s.implement()
+            yield continue_session(first, s.fix())
+            yield fork_session(first, s.fix())
+            return end('ready')
+
+        rb = self.flow(body)
+        self.start(rb)
+        self.call(rb, 'reply', 'main/implement', self.DONE)
+        out = self.call(rb, 'reply', 'main/fix', '--new-session', self.DONE)
+        self.assertIn('launch step `main/fix#2` as a fork of the session of `main/implement`,', out)
+        self.assertEqual(self.sessions('main/fix#2'), {'fork_session': 'main/implement'})
+
+    def test_sessions_are_not_checked_for_launches_a_failed_code_step_drops(self) -> None:
+        def declare(rb: Runbook) -> None:
+            strong, _ = executors(rb)
+            implement = rb.step('implement', executor=strong, prompt='prompts/a.md')
+            fix = rb.step('fix', executor=strong, prompt='prompts/b.md')
+            tests = rb.code('tests', run=lambda ctx: {'status': 'failed', 'reason': 'red'})
+
+            @rb.flow
+            def main(ctx):
+                first = yield implement()
+                try:
+                    yield parallel(
+                        'all', tests=tests(), a=continue_session(first, fix()), b=continue_session(first, fix())
+                    )
+                except StepFailed:
+                    return end('red')
+                return end('ready')
+
+        rb = self.runbook(declare)
+        self.start(rb)
+        self.assertIn('end: red', self.call(rb, 'reply', 'main/implement', self.DONE))
+
+    def test_items_continue_one_session_one_at_a_time(self) -> None:
+        def body(ctx, s):
+            first = yield s.implement()
+            yield foreach('fixes', over='fixes.json', body=continue_session(first, s.fix()), max_concurrent=1)
+            return end('ready')
+
+        rb = self.flow(body)
+        self.start(rb)
+        self.write_input('fixes.json', [{'key': 'x'}, {'key': 'y'}])
+        out = self.call(rb, 'reply', 'main/implement', self.DONE)
+        self.assertEqual(self.launched(out), ['main/fixes[x]/fix'])
+        out = self.call(rb, 'reply', 'main/fixes[x]/fix', self.DONE)
+        self.assertEqual(self.launched(out), ['main/fixes[y]/fix'])
+        self.assertEqual(self.sessions('main/fixes[y]/fix')['session'], 'main/implement')
+
+    def test_the_next_attempt_goes_into_the_same_session(self) -> None:
+        rb = self.flow(self.chain)
+        self.start(rb)
+        self.call(rb, 'reply', 'main/implement', self.DONE)
+        out = self.call(rb, 'interrupted', 'main/fix')
+        self.assertIn('send step `main/fix@2` as a follow-up message into the session of `main/implement`,', out)
+        self.assertIn('The tree may hold a partial earlier attempt.', self.messages['main/fix@2'])
+        self.assertEqual(
+            self.sessions('main/fix@2'), {'continue_session': 'main/implement', 'session': 'main/implement'}
+        )
+
+    def test_an_invalid_reply_still_records_the_new_session_and_its_id(self) -> None:
+        rb = self.flow(self.chain)
+        self.start(rb)
+        self.call(rb, 'reply', 'main/implement', self.DONE)
+        out = self.call(rb, 'reply', 'main/fix', '--new-session', '--session', 'agent-2', 'garbage')
+        self.assertIn('the reply of step `main/fix` did not pass the check', out)
+        self.assertEqual(self.record('main/fix')['status'], 'running')
+        self.assertEqual(
+            self.sessions('main/fix'),
+            {'continue_session': 'main/implement', 'new_session': True, 'session_id': 'agent-2'},
+        )
+        self.call(rb, 'reply', 'main/fix', '--new-session', self.DONE)
+        self.assertEqual(self.record('main/fix')['status'], 'done')
+        self.assertEqual(self.sessions('main/fix')['session_id'], 'agent-2')
+        self.assertEqual(sum('ran as a new subagent' in line for line in self.log()), 1)
+
+    def test_reply_refuses_flags_it_cannot_take(self) -> None:
+        rb = self.flow(self.chain)
+        self.start(rb)
+        before = self.state()
+        usage = "usage: flow.py <run> reply <call> [--new-session] [--session <id>] '<reply JSON>'"
+        self.assertIn(
+            'call main/implement was launched as a new subagent: --new-session is for a step that was to continue or '
+            'fork a session',
+            self.fails(rb, 'reply', 'main/implement', '--new-session', self.DONE),
+        )
+        for args in (
+            ('--session', self.DONE),
+            ('--session', '', self.DONE),
+            ('--session', 'a\nb', self.DONE),
+            ('--session', '--new-session', self.DONE),
+            ('--model', 'opus', self.DONE),
+            (self.DONE, '--session'),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(usage, self.fails(rb, 'reply', 'main/implement', *args))
+        self.assertEqual(self.state(), before)
+        self.assertNotIn('main/implement: {', self.progress())
+
+    def test_a_session_request_the_engine_cannot_take_is_a_defect(self) -> None:
+        def both(ctx, s):
+            first = yield s.implement()
+            yield continue_session(first, fork_session(first, s.fix()))
+
+        def a_name(ctx, s):
+            yield s.implement()
+            yield continue_session('main/implement', s.fix())  # type: ignore[arg-type]
+
+        def a_group(ctx, s):
+            yield s.implement()
+            group = yield parallel('group', a=s.implement())
+            yield fork_session(group, s.fix())
+
+        def another_executor(ctx, s):
+            first = yield s.implement()
+            yield continue_session(first, s.fix(executor=s.light))
+
+        def two_continue(ctx, s):
+            first = yield s.implement()
+            yield parallel('both', a=continue_session(first, s.fix()), b=continue_session(first, s.fix()))
+
+        def one_forks(ctx, s):
+            first = yield s.implement()
+            yield parallel('both', a=fork_session(first, s.fix()), b=continue_session(first, s.fix()))
+
+        for body, problem in (
+            (both, 'continue_session(): the call of step `fix` already continues or forks a session'),
+            (
+                a_name,
+                "`main/fix`: continue_session() got 'main/implement', not the result of an earlier call of a step",
+            ),
+            (
+                another_executor,
+                'which ran as executor `strong`, and the call runs as executor `light`: a session belongs to one',
+            ),
+            (
+                two_continue,
+                '`main/both/a` continues the session of `main/implement` while `main/both/b` continues it: one '
+                'session runs one call at a time',
+            ),
+            (one_forks, '`main/both/b` continues the session of `main/implement` while `main/both/a` forks it'),
+        ):
+            with self.subTest(body=body.__name__):
+                rb = self.flow(body)
+                self.start(rb)
+                err = self.fails(rb, 'reply', 'main/implement', self.DONE)
+                self.assertIn(problem, err)
+                self.assertIn('This is a defect in flow.py', err)
+                self.assertEqual([c['id'] for c in self.state()['calls']], ['main/implement'])
+                shutil.rmtree(self.run_dir)
+        rb = self.flow(a_group)
+        self.start(rb)
+        self.call(rb, 'reply', 'main/implement', self.DONE)
+        err = self.fails(rb, 'reply', 'main/group/a', self.DONE)
+        self.assertIn('`main/fix`: fork_session() got ', err)
+        self.assertIn(
+            ', not the result of an earlier call of a step declared with rb.step: only such a call has a session', err
+        )
+
+    def test_only_a_call_of_a_step_declared_with_rb_step_takes_a_session(self) -> None:
+        def a_question(ctx, s):
+            first = yield s.implement()
+            yield fork_session(first, s.ask())
+
+        def a_step(ctx, s):
+            first = yield s.implement()
+            yield continue_session(first, s.fix)
+
+        for body, problem in (
+            (a_question, 'fork_session(): the second argument is Call('),
+            (a_step, 'continue_session(): the second argument is Step('),
+        ):
+            with self.subTest(body=body.__name__):
+                rb = self.flow(body)
+                self.start(rb)
+                err = self.fails(rb, 'reply', 'main/implement', self.DONE)
+                self.assertIn(problem, err)
+                self.assertIn(', not a call of a step declared with rb.step', err)
+                shutil.rmtree(self.run_dir)
+
+    def test_without_a_result_the_call_is_a_new_subagent(self) -> None:
+        def body(ctx, s):
+            last = None
+            for _ in range(2):
+                last = yield continue_session(last, s.fix(round=1))
+            return end('ready')
+
+        rb = self.flow(body)
+        self.assertIn('launch step `main/fix` as a new subagent, executor `strong`', self.start(rb))
+        self.assertEqual(self.sessions('main/fix'), {})
+        self.assertIn('round: 1', self.messages['main/fix'])
+        out = self.call(rb, 'reply', 'main/fix', self.DONE)
+        self.assertIn('send step `main/fix#2` as a follow-up message into the session of `main/fix`,', out)
+        self.assertIn('round: 1', self.messages['main/fix#2'])
+
+    def test_without_a_result_a_call_keeps_the_session_it_has(self) -> None:
+        def body(ctx, s):
+            first = yield s.implement()
+            yield continue_session(None, fork_session(first, s.fix()))
+            return end('ready')
+
+        rb = self.flow(body)
+        self.start(rb)
+        out = self.call(rb, 'reply', 'main/implement', self.DONE)
+        self.assertIn('launch step `main/fix` as a fork of the session of `main/implement`,', out)
+
+    def test_a_step_without_an_executor_has_a_session_too(self) -> None:
+        def declare(rb: Runbook) -> None:
+            strong, _ = executors(rb)
+            implement = rb.step('implement', prompt='prompts/a.md')
+            fix = rb.step('fix', prompt='prompts/b.md')
+
+            @rb.flow
+            def main(ctx):
+                first = yield implement()
+                second = yield continue_session(first, fix())
+                yield fork_session(second, fix(executor=strong))
+                return end('ready')
+
+        rb = self.runbook(declare)
+        self.start(rb)
+        out = self.call(rb, 'reply', 'main/implement', self.DONE)
+        self.assertEqual(
+            out.splitlines()[0],
+            'send step `main/fix` as a follow-up message into the session of `main/implement`, not as a new launch',
+        )
+        self.assertIn(
+            '`main/fix#2`: fork_session() names `main/fix`, which ran with no executor, and the call runs as executor '
+            '`strong`: a session belongs to one executor',
+            self.fails(rb, 'reply', 'main/fix', self.DONE),
+        )
+
+    def test_a_human_step_has_no_session(self) -> None:
+        def body(ctx, s):
+            answer = yield s.ask()
+            yield continue_session(answer, s.fix())
+
+        rb = self.flow(body)
+        self.start(rb)
+        self.assertIn(
+            'not the result of an earlier call of a step declared', self.fails(rb, 'answer', 'main/ask', 'yes')
+        )
 
 
 class TimingTest(RunbookTestCase):

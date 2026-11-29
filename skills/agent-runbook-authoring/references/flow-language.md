@@ -254,9 +254,59 @@ An interrupted launch, or a relaunch on the human's yes, opens a new attempt of 
 - A question asked inside a group that fails is closed as `cancelled`, and `flow.py` prints ``withdraw the question `main/group/c/ask`: its group failed; tell the human no answer is needed``.
 - A step with `side_effects` whose question a failing group drops is noted `cancelled with its group`, in its record and in `progress.md`, and `relaunch` refuses it. When the human was asked about it, `flow.py` prints ``withdraw the question whether to relaunch step `main/group/p`: its group failed, and it is not relaunched; tell the human no answer is needed``.
 
+## Sessions
+
+By default every launch is a new subagent, which knows what its message and the files tell it. A call can instead run in the session of an earlier call, with everything that executor read and decided still in its context:
+
+```python
+impl = yield implement()
+last = impl
+while True:
+    r = yield review()
+    if r.findings == 0:
+        return end('ready', 'read <run>/review.md')
+    last = yield continue_session(last, fix())
+```
+
+Both functions are imported from `agent_runbooks` next to `parallel` and `foreach`. They take the result of an earlier call and a step call, and return that call for the flow to yield, or to give a `parallel` as a branch or a `foreach` as its body. The call keeps its keyword arguments, `executor=` included.
+
+- `continue_session(<result>, <call>)`: the step's message goes into the session of the call the result is from, as a follow-up message. `flow.py` prints ``send step `main/fix` as a follow-up message into the session of `main/implement`, not as a new launch, executor `coder`: <description>``, without the executor part for a step that has none.
+- `fork_session(<result>, <call>)`: the step runs in a new session that starts with a copy of that one. `flow.py` prints ``launch step `main/variants/a` as a fork of the session of `main/implement`, a new session that starts with a copy of that conversation, executor `coder`: <description>``.
+
+The result is what the yield of an earlier call of an `rb.step` step returned, a branch of a parallel that is such a call included: `reviews.a`. A human step, a code step, a group and an item of a foreach have no session. The call is a call of an `rb.step` step too, with the executor that ran the earlier one, since another model cannot take over a session. Two calls with no executor count as the same one. `None` in place of the result leaves the call a new subagent, so the first round of a loop can pass `last = None`. Any other result, another executor, or a call wrapped twice stops the command as a defect of `flow.py`.
+
+The message is the whole step message, the same as for a new subagent, so the prompt of such a step reads well both in a session that did the earlier work and in a fresh one. The call reads and writes its numbered files like any other.
+
+A session belongs to the launch that opened it: a new subagent, or a fork. A call that continues `main/fix`, which itself ran in the session of `main/implement`, goes into the session of `main/implement`, and the launch line names that one. A session is copied as it stands when the fork is made, with every call that ran in it since.
+
+A call that continues a session has it to itself while it runs. `flow.py` launches no second call into that session and no fork of it during that time, and never launches the two together: it stops the command as a defect of `flow.py`. Branches of a `parallel` and items of a `foreach` with `max_concurrent` above 1 are where this happens. The check looks at the calls open when a call is launched, so such a flow may pass on one run and stop on another. A fork needs the session it copies only at launch, so the session is free while its forks run, and forks of one session launch together:
+
+```python
+variants = yield parallel(
+    'variants',
+    a=fork_session(impl, fix(approach='minimal')),
+    b=fork_session(impl, fix(approach='rewrite')),
+)
+best = yield choose(variants=variants)
+```
+
+`approach` is an ordinary keyword argument, a line of each message, which is what makes the forks differ. Forks share the working tree unless the runbook gives each its own, so forks that change files need a worktree each, or steps that write their variant to a file and leave the tree alone. In a `foreach`, a body of `fork_session(impl, fix())` forks once per item, and `continue_session(impl, fix())` with `max_concurrent=1` runs the items one after another in one session.
+
+The orchestrator may not be able to do what the line asks: the session is gone, its tool cannot message a finished subagent or cannot fork a session, or it resumed the run and does not know the old ids. Under the message `flow.py` prints the command for that case. The orchestrator launches a new subagent with the same message and records the reply with `reply <call> --new-session`. After that:
+
+- A call that ran as a new subagent has a session of its own, and a later call that continues it goes there. This is why the loop above passes `last` and not `impl`: the round after such a call continues that call's session.
+- A session that could not be continued takes no more messages. A later call that continues it is launched as a new subagent, and `progress.md` says `launched as a new subagent, the session of main/implement takes no more messages`. A fork of it is still tried, since a tool may copy a session it cannot message. A fork that could not be made says nothing of the session it was to copy, which may still take messages.
+- The next attempt of a call, `@2`, asks again for what the flow asked, under the same rules: the same session, a new fork of it, or a new subagent when that session takes no more messages by then.
+
+The `reply` command of a call that continues or forks a session has `--session '<…>'` before the JSON, for the id the orchestrator's tool gave the subagent. A call that ran in a session reports that session's id, and one that ran as a new subagent or a fork its own. The engine records it with the session and prints it in a later launch line, ``… the session of `main/implement`, id `a1b2c3` …``. It is a hint for an orchestrator in a new session, and the fallback covers a tool that does not know it.
+
+What a tool can do with a subagent's session differs between harnesses and changes with their releases, so a runbook never depends on it: a call the orchestrator cannot continue or fork runs as a new subagent.
+
+A continued session grows with every round: it carries each earlier message and whatever the executor read, and the harness compacts it on its own terms. It also keeps the mistakes of its first pass. A reviewer stays independent of the coder by having a session of its own, so pick the calls that gain from the context and leave the rest as new subagents.
+
 ## Files of a run
 
-- `state.json`: format 2. The run's inputs, its status (`running`, `waiting_for_human` or the end status), and `calls`, one record per attempt in the order they were opened: steps, human steps and code steps, and the records of parallels, foreaches and items. Each holds `id` (the address), `attempt`, `kind` (`step`, `human`, `code`, `parallel`, `foreach` or `item`), `step` and `status`; a launch holds the contract its executor was given, the replies, and the replies that did not pass the check; a code call the same contract without an executor, its result, the `pid` of the process that runs it and its `log`. Written by `agent_runbooks.py` only. An engine that reads another format refuses the run, and `start` refuses a directory that holds a `state.json`.
+- `state.json`: format 2. The run's inputs, its status (`running`, `waiting_for_human` or the end status), and `calls`, one record per attempt in the order they were opened: steps, human steps and code steps, and the records of parallels, foreaches and items. Each holds `id` (the address), `attempt`, `kind` (`step`, `human`, `code`, `parallel`, `foreach` or `item`), `step` and `status`; a launch holds the contract its executor was given, the replies, the replies that did not pass the check; a code call the same contract without an executor, its result, the `pid` of the process that runs it and its `log`. A step's record also holds its executor session, see [`progress-file.md`](progress-file.md). Written by `agent_runbooks.py` only. An engine that reads another format refuses the run, and `start` refuses a directory that holds a `state.json`.
 - `progress.md`: the inputs and a text log, one line per launch, reply, question, answer and end. Append-only, for humans.
 - The steps' output files, `<NN>-<name>`, the indexes, `<NN>-<name>.index.json`, the logs of code calls, `<NN>-<name>.code.log`, and the input files under their own names.
 - `schemas/<NN>-<step>.json`: the JSON Schema of each launch's reply. Written by `agent_runbooks.py` only.
