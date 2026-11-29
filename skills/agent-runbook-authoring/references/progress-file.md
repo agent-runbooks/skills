@@ -10,6 +10,14 @@ Every record has `id`, the call's address (`main/triage#2`, `main/reviews/a`, `m
 
 A step or a human step also holds the contract its executor was given and what came back: `executor`, the executor's name, `null` for a human step and for a step launched without an executor; `inputs`, the lines the call added; `files_in`, each name it was told to read with its path, `null` for absent; `writes` and `schema`; `reply` as recorded, with `choice` and the step's `reply` fields for a human step; `answer`, the human's words; `files`, what a done launch wrote; `note`, `relaunched on the human's yes` on an attempt the human let go again. A step has `invalid_replies` too: each reply that did not pass the check, as the orchestrator passed it, with what was wrong, `{"reply": "{\"status\": \"done\"}", "problem": "no field 'passed'"}`.
 
+A step also holds its executor session. Calls are named there as commands name them, `main/fix@2`.
+
+- `continue_session`, `fork_session`: the call the flow named to continue or to fork, `null` for an ordinary launch.
+- `session`: the launch that opened the session the step continued. `null` for a new subagent and for a fork, which open their own.
+- `new_session`: `true` when the step was to continue or fork a session and ran as a new subagent.
+- `session_gone`: `true` on a launch whose session could not be continued. It takes no more follow-ups.
+- `session_id`: on the launch that opened a session, the id the orchestrator's tool gave it, from `reply --session`.
+
 A parallel has `branches`, how each ended: `done`, `failed` or `cancelled`. A foreach has `over`, the path of the file it read; `items`, as they were when it was reached; `index`, the path of its index; and `problem`, why the file could not be used. An item has `fields`, the item's object, and its outcome as `reply`, `reason` and `files`.
 
 ## progress.md
@@ -64,4 +72,4 @@ Runbook `runbook-review-fix`. State in `state.json`. Inputs:
 - end: ready (after `main/reviews#3`)
 ```
 
-Groups and items have no lines of their own: their calls do. A side-effect step the human lets go again adds `<call>: relaunched on the human's yes`, a question withdrawn by a failing group `<call>: cancelled`, and a failure no generator handles ends the log with ``end: failed (`<call>` <status>: <reason>)``. Whatever the orchestrator logs with `flow.py log` appears as `orchestrator: <text>`. The reviewer of a run reads this file next to the steps' output files.
+Groups and items have no lines of their own: their calls do. A call that continues or forks a session says so in its launch line, `<call>: launched into the session of <call>` or `<call>: launched as a fork of the session of <call>`. When the orchestrator fell back to a new subagent, the call adds `<call>: ran as a new subagent, the session of <call> could not be continued`, ending `could not be forked` for a fork. A later call that was to continue that session is launched as `<call>: launched as a new subagent, the session of <call> takes no more messages`. A side-effect step the human lets go again adds `<call>: relaunched on the human's yes`, a question withdrawn by a failing group `<call>: cancelled`, and a failure no generator handles ends the log with ``end: failed (`<call>` <status>: <reason>)``. Whatever the orchestrator logs with `flow.py log` appears as `orchestrator: <text>`. The reviewer of a run reads this file next to the steps' output files.

@@ -220,7 +220,7 @@ function attemptBlock(call) {
     const line = call.log.find((l) => l.startsWith(prefix));
     ask = line ? line.slice(prefix.length) : '';
   }
-  const meta = [call.status, call.executor].filter(Boolean).join(' · ');
+  const meta = [call.status, call.executor, call.session].filter(Boolean).join(' · ');
   return { head: call.name, meta, log: call.log, files: call.files, ask };
 }
 

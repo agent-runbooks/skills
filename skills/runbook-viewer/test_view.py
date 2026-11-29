@@ -227,6 +227,7 @@ class Format1Test(unittest.TestCase):
                 'status': 'done',
                 'mark': '✓',
                 'executor': 'strong',
+                'session': None,
                 'started_at': '2026-10-03T20:54:36Z',
                 'ended_at': '2026-10-03T20:56:49Z',
                 'note': 'fixed: true',
@@ -535,6 +536,35 @@ class ReadyFilesTest(RunDirTestCase):
         snap = view.snapshot(self.run_dir, NOW_READY)
         self.assertEqual(snap['calls'][2]['files'], ['02-fix.md'])
         self.assertNotIn('02-fix.md', snap['run_files'])
+
+
+class SessionTest(RunDirTestCase):
+    fixture = READY
+
+    def test_a_call_names_the_session_it_ran_in_or_forked(self) -> None:
+        path = os.path.join(self.run_dir, 'state.json')
+        with open(path, encoding='utf-8') as f:
+            state = json.load(f)
+        steps = [c for c in state['calls'] if c['kind'] == 'step']
+        steps[1].update(continue_session='main/fix', session='main/implement')
+        steps[2].update(fork_session='main/implement')
+        steps[3].update(continue_session='main/implement', new_session=True)
+        # These name main/review, which ran in the session main/implement opened.
+        steps[4].update(fork_session='main/review')
+        steps[5].update(continue_session='main/review', new_session=True)
+        self.write('state.json', json.dumps(state))
+        calls = {c['label']: c['session'] for c in view.snapshot(self.run_dir, NOW_READY)['calls']}
+        self.assertEqual(
+            [calls[view.label(c)] for c in steps[:6]],
+            [
+                None,
+                'in the session of main/implement',
+                'fork of the session of main/implement',
+                'new subagent, not in the session of main/implement',
+                'fork of the session of main/implement',
+                'new subagent, not in the session of main/implement',
+            ],
+        )
 
 
 class CodeFilesTest(RunDirTestCase):

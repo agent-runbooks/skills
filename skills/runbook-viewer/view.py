@@ -227,6 +227,18 @@ def executor(call: dict[str, Any]) -> Any:
     return 'code' if call.get('kind') == 'code' else call.get('executor')
 
 
+def session(call: dict[str, Any], calls: dict[str, dict[str, Any]]) -> str | None:
+    """How the attempt reached its executor when the flow asked for a session of an earlier call, else None. The
+    session is named as progress.md names it, by the launch that opened it. calls: the attempts by label."""
+    asked = call.get('continue_session') or call.get('fork_session')
+    if not asked:
+        return None
+    opened = calls.get(asked, {}).get('session') or asked
+    if call.get('new_session'):
+        return f'new subagent, not in the session of {opened}'
+    return f'in the session of {call["session"]}' if call.get('session') else f'fork of the session of {opened}'
+
+
 def call_files(call: dict[str, Any], names: set[str]) -> list[str]:
     """The files the attempt was told to write that are in the run directory: what a done attempt wrote, or what a
     running or failed one has written so far, and a code step's log. Matched by name, so a run directory moved since
@@ -294,6 +306,7 @@ def snapshot(run: str, now: datetime) -> dict[str, Any]:
     names = {f['name'] for f in files}
     calls = launches(state)
     logs = call_logs(read_progress(run), [label(c) for c in calls], state.get('inputs'))
+    by_label = {label(c): c for c in calls}
     entries = []
     claimed = set()
     for c in calls:
@@ -306,6 +319,7 @@ def snapshot(run: str, now: datetime) -> dict[str, Any]:
                 'status': c.get('status'),
                 'mark': mark(c),
                 'executor': executor(c),
+                'session': session(c, by_label),
                 'started_at': c.get('started_at'),
                 'ended_at': c.get('ended_at'),
                 'note': summary(c),

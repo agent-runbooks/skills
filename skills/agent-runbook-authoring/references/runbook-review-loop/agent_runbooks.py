@@ -17,7 +17,9 @@ A code step runs inside whichever of these commands reaches it, so a command tak
 
 <call> is the address flow.py printed with the launch or the question, such as main/review#2 or main/review@2.
 `answer` takes the human's words as a last argument, and a JSON object in place of the choice when the step
-declares reply fields. One argument may be `-` to read it from stdin, for text with quotes in it.
+declares reply fields. One argument may be `-` to read it from stdin, for text with quotes in it. `reply` takes two
+optional flags before the JSON: `--session <id>`, the id the orchestrator's tool gave the subagent, and
+`--new-session`, for a step that was to continue or fork a session and ran as a new subagent instead.
 
 Source: https://github.com/agent-runbooks/skills/tree/main/skills/agent-runbook-authoring
 Each release is tagged agent-runbook-authoring/v<__version__>. Changes to the flow.py API: CHANGELOG.md there.
@@ -27,7 +29,7 @@ imports agent_runbooks the same way from a copy next to it and from the package.
 
 from __future__ import annotations
 
-__version__ = '2.3.0'
+__version__ = '2.4.0'
 
 import sys
 
@@ -46,7 +48,7 @@ import traceback
 import urllib.parse
 import weakref
 from collections.abc import Callable, Generator, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, get_args
@@ -157,6 +159,8 @@ class Call:
     step: Step | HumanStep | CodeStep
     inputs: dict[str, Any]
     executor: Executor | str | None = None
+    continue_session: StepResult | None = None
+    fork_session: StepResult | None = None
 
 
 Request: TypeAlias = 'Call | Parallel | Foreach'
@@ -190,6 +194,31 @@ class Foreach:
     max_concurrent: int
     max_items: int
     on_item_failure: OnItemFailure
+
+
+def continue_session(result: StepResult | None, call: Call, /) -> Call:
+    """The call, sent into the executor session of an earlier call: `r = yield continue_session(impl, fix())`.
+
+    result: what the yield of that earlier call returned. Both calls have the same executor. The step's message
+    goes into that session as a follow-up message, in place of a new subagent. None leaves the call as it is.
+    """
+    return _in_session('continue_session', result, call)
+
+
+def fork_session(result: StepResult | None, call: Call, /) -> Call:
+    """The call, launched in a fork of the executor session of an earlier call: a new session that starts with a
+    copy of that one, so several calls can fork one session at once. result: as for continue_session()."""
+    return _in_session('fork_session', result, call)
+
+
+def _in_session(way: Literal['continue_session', 'fork_session'], result: Any, call: Any) -> Call:
+    if not isinstance(call, Call) or not isinstance(call.step, Step):
+        raise FlowError(f'{way}(): the second argument is {call!r}, not a call of a step declared with rb.step')
+    if result is None:
+        return call
+    if call.continue_session is not None or call.fork_session is not None:
+        raise FlowError(f'{way}(): the call of step `{call.step.name}` already continues or forks a session')
+    return replace(call, **{way: result})
 
 
 def parallel(name: str, /, **branches: Call | Chain) -> Parallel:
@@ -426,8 +455,9 @@ def utc_now() -> str:
 
 
 LAUNCH_KEYS = ('executor', 'reply', 'note', 'answer', 'inputs', 'files_in', 'files', 'schema', 'writes')
+SESSION_KEYS = ('continue_session', 'fork_session', 'session', 'new_session', 'session_gone', 'session_id')
 KIND_KEYS: dict[str, tuple[str, ...]] = {
-    'step': LAUNCH_KEYS,
+    'step': (*LAUNCH_KEYS, *SESSION_KEYS),
     'human': LAUNCH_KEYS,
     'code': ('reply', 'note', 'inputs', 'files_in', 'files', 'schema', 'writes', 'pid', 'log'),
     'parallel': ('branches',),
@@ -447,6 +477,12 @@ class CallRecord:
     contract minus the executor, plus the pid of the process that runs it and the path of its log. A parallel records
     how each branch ended; a foreach the file it read, its items frozen when reached, its index, or the problem with
     the file; an item its fields and its outcome: reply (the body's return value), reason and files.
+
+    A step also holds its executor session, each call named by its label. continue_session, fork_session: the call
+    the flow named. session: the launch that opened the session this step continues, None for a new subagent and
+    for a fork, which open their own. new_session: it was to continue or fork a session and ran as a new subagent.
+    session_gone: the session this launch opened takes no more follow-ups. session_id: the id the orchestrator's
+    tool gave the session this launch opened.
     """
 
     id: str
@@ -473,6 +509,12 @@ class CallRecord:
     started_at: str | None = None
     ended_at: str | None = None
     invalid_replies: list[dict[str, str]] = field(default_factory=list)
+    continue_session: str | None = None
+    fork_session: str | None = None
+    session: str | None = None
+    new_session: bool = False
+    session_gone: bool = False
+    session_id: str | None = None
     pid: int | None = None
     log: str | None = None
     # The record's place in state.json, which numbers its files. Not saved.
@@ -588,6 +630,21 @@ class RunState:
                 f'call {label} is a closed attempt ({named.status}); the latest attempt is {latest.label}'
             )
         return named
+
+
+def _ran_as(executor: str | None) -> str:
+    return f'as executor `{executor}`' if executor else 'with no executor'
+
+
+def _by_label(calls: list[CallRecord]) -> dict[str, CallRecord]:
+    return {record.label: record for record in calls}
+
+
+def _session_root(record: CallRecord, labels: dict[str, CallRecord]) -> str | None:
+    """The label of the launch that opened the session a step was to continue or fork, also when the step ran as a
+    new subagent instead. None for a step that was asked for neither."""
+    target = record.continue_session or record.fork_session
+    return None if target is None else labels[target].session or target
 
 
 class RunLock:
@@ -849,6 +906,7 @@ class Replay:
         self.latest: dict[str, CallRecord] = {}
         self.attempts: dict[tuple[str, int], CallRecord] = {}
         self.under: dict[str, list[CallRecord]] = {}
+        self.labels = _by_label(state.calls)
         for record in state.calls:
             self._index(record)
         self.base = len(state.calls)
@@ -878,6 +936,29 @@ class Replay:
         else:
             raise FlowError(f'the flow returned {outcome.value!r}; it ends with `return end(<status>, <report>)`')
         return plan
+
+    def check_sessions(self, proposals: list[Proposal]) -> None:
+        """Stops a flow that puts two calls into one session at once. A continuation has its session to itself
+        while it runs. A fork needs the session it copies only at launch, so forks of one session launch together,
+        and a fork that still runs holds nothing."""
+        new = [p.record for p in proposals if p.record.kind == 'step' and (p.record.session or p.record.fork_session)]
+        if not new:
+            return
+        users: dict[str, list[CallRecord]] = {}
+        for record in (*(r for r in self.latest.values() if r.status == 'running' and r.session), *new):
+            root = None if record.new_session else _session_root(record, self.labels)
+            if root is not None:
+                users.setdefault(root, []).append(record)
+        fresh = {id(record) for record in new}
+        for root, records in users.items():
+            continuing = next((r for r in records if r.session), None)
+            if continuing is None or len(records) < 2 or not any(id(r) in fresh for r in records):
+                continue
+            other = next(r for r in records if r is not continuing)
+            raise FlowError(
+                f'`{continuing.label}` continues the session of `{root}` while `{other.label}` '
+                f'{"continues" if other.session else "forks"} it: one session runs one call at a time'
+            )
 
     def _index(self, record: CallRecord) -> None:
         self.latest[record.id] = record
@@ -1037,7 +1118,34 @@ class Replay:
             files_in={**files_in, **passed},
             schema=reply_schema(step.reply),
         )
+        self._session(call, record)
         return Proposal(record, item=frame.item)
+
+    def _session(self, call: Call, record: CallRecord) -> None:
+        """Records the session a call continues or forks: the one of the launch that opened it, which the call its
+        flow names may itself have continued. A session that could not be continued takes no more messages, so a call
+        that was to continue it is a new launch."""
+        if call.continue_session is None and call.fork_session is None:
+            return
+        way = 'fork_session' if call.continue_session is None else 'continue_session'
+        value = call.fork_session if call.continue_session is None else call.continue_session
+        origin = _ORIGINS.get(id(value)) if isinstance(value, StepResult) else None
+        target = self.latest.get(origin.address) if origin is not None else None
+        if target is None or target.kind != 'step':
+            raise FlowError(
+                f'`{record.id}`: {way}() got {value!r}, not the result of an earlier call of a step declared with '
+                'rb.step: only such a call has a session'
+            )
+        if target.executor != record.executor:
+            raise FlowError(
+                f'`{record.id}`: {way}() names `{target.label}`, which ran {_ran_as(target.executor)}, and the call '
+                f'runs {_ran_as(record.executor)}: a session belongs to one executor'
+            )
+        setattr(record, way, target.label)
+        root = self.labels[target.session or target.label]
+        if way == 'continue_session':
+            record.new_session = root.session_gone
+            record.session = None if root.session_gone else root.label
 
     def substitute(self, text: str, frame: Frame | None) -> str:
         """<run>/<name> becomes the file of that name in the frame's scope; any other <run> the run directory."""
@@ -1313,7 +1421,16 @@ def _read_items(
 TEXT = {
     # printed for the orchestrator
     'launch': 'launch step `{label}` as a new subagent',
+    'launch_continue': 'send step `{label}` as a follow-up message into the session of `{session}`{session_id}, not as a '
+    'new launch',
+    'launch_fork': 'launch step `{label}` as a fork of the session of `{session}`{session_id}, a new session that starts '
+    'with a copy of that conversation',
     'launch_executor': ', executor `{executor}`: {spec}',
+    'session_id': ', id `{session_id}`',
+    'cannot_continue': 'if that session is gone, or your tool cannot send a message to a subagent that has finished, '
+    'launch the step as a new subagent with the same message. Record its reply with: {command}',
+    'cannot_fork': 'if that session is gone, or your tool cannot fork a session, launch the step as a new subagent '
+    'with the same message. Record its reply with: {command}',
     'launch_together': '{count} steps to launch together, in one turn:',
     'launch_side_effects': '. Side effects: {side_effects}',
     'when_finishes': 'when it finishes: {command}',
@@ -1345,6 +1462,7 @@ TEXT = {
     'report': ', {report}',
     # placeholders inside the commands the orchestrator fills in
     'reply_arg': "'<the last JSON object of its message>'",
+    'session_arg': "--session '<the id your tool gave this subagent, or leave the flag out if it gave none>'",
     'uncorrectable_reply': '\'{"status": "failed", "reason": "invalid reply, and its executor could not be asked again"}\'',
     'answer_arg': "'<the choice>' '<their words verbatim, or - to read them from stdin>'",
     'answer_free_arg': "'<their words verbatim, or - to read them from stdin>'",
@@ -1381,6 +1499,7 @@ class Renderer:
         self.run_dir = run_dir
         self.state = state
         self.files = RunFiles(run_dir)
+        self.labels = _by_label(state.calls)
 
     def _command(self, *args: str, placeholder: str = '') -> str:
         command = ' '.join((self.rb.cmd, shlex.quote(self.run_dir), *(shlex.quote(arg) for arg in args)))
@@ -1513,7 +1632,14 @@ class Renderer:
         record = proposal.record
         step = self.rb.steps[record.step]
         assert isinstance(step, Step)
-        headline = TEXT['launch'].format(label=record.label)
+        way = 'continue' if record.session else 'fork' if record.fork_session and not record.new_session else ''
+        session = _session_root(record, self.labels) if way else None
+        session_id = self.labels[session].session_id if session else None
+        headline = TEXT[f'launch_{way}' if way else 'launch'].format(
+            label=record.label,
+            session=session,
+            session_id=TEXT['session_id'].format(session_id=session_id) if session_id else '',
+        )
         if record.executor is not None:
             executor = self.rb.executors.get(record.executor)
             headline += TEXT['launch_executor'].format(
@@ -1523,9 +1649,15 @@ class Renderer:
         if step.side_effects:
             headline += TEXT['launch_side_effects'].format(side_effects=step.side_effects)
         lines = [headline, TEXT['message_open'], *self._message(step, proposal), TEXT['message_close']]
-        lines.append(
-            TEXT['when_finishes'].format(command=self._command('reply', record.label, placeholder=TEXT['reply_arg']))
-        )
+        # The id is asked for where a later call may need it: from a call that runs in a session or opens one the
+        # flow asked for. A launch no call has continued yet is not asked, so other runbooks print what they did.
+        reply_args = TEXT['reply_arg']
+        if record.continue_session or record.fork_session:
+            reply_args = f'{TEXT["session_arg"]} {reply_args}'
+        lines.append(TEXT['when_finishes'].format(command=self._command('reply', record.label, placeholder=reply_args)))
+        if way:
+            command = self._command('reply', record.label, '--new-session', placeholder=reply_args)
+            lines.append(TEXT[f'cannot_{way}'].format(command=command))
         return lines
 
     def _message(self, step: Step, proposal: Proposal) -> list[str]:
@@ -2285,17 +2417,35 @@ class Runbook:
         return state
 
     def _reply(self, run_dir: str, args: list[str]) -> RunState:
-        label, raw = args
+        label = args[0]
+        raw, new_session, session_id = _reply_flags(args[1:])
         state = RunState.load(run_dir)
         record = state.find(label)
         _refuse_code(record, 'reply')
         if record.kind != 'step' or record.status != 'running':
             raise CommandError(f'call {label} is {record.status}, not running')
+        labels = _by_label(state.calls)
+        asked = _session_root(record, labels)
+        if new_session and asked is None:
+            raise CommandError(
+                f'call {label} was launched as a new subagent: --new-session is for a step that was to continue or '
+                'fork a session'
+            )
         reply: dict[str, Any]
         reply, problem = _parse_reply(raw)
         if problem is None and reply['status'] == 'done':
             problem = _reply_problem(reply, _schema_fields(record.schema))
         log = ProgressLog(run_dir)
+        if new_session and asked is not None and not record.new_session:
+            record.new_session = True
+            if record.session:
+                # A fork that failed leaves its source alone: a tool can lack forks and still send it messages.
+                labels[record.session].session_gone = True
+                record.session = None
+            how = 'continued' if record.continue_session else 'forked'
+            log.append(f'{record.label}: ran as a new subagent, the session of {asked} could not be {how}')
+        if session_id is not None:
+            (labels[record.session] if record.session else record).session_id = session_id
         if problem:
             record.invalid_replies.append({'reply': raw, 'problem': problem})
             log.append(f'{record.label}: invalid reply ({problem}): {" ".join(raw.split())}')
@@ -2428,6 +2578,7 @@ class Runbook:
             proposals = plan.proposals
             if code is not None:
                 proposals = [p for p in proposals if p.record.kind not in LAUNCH_KINDS] + [code]
+            replay.check_sessions(proposals)
             started: list[str] = []
             for proposal in proposals:
                 record = proposal.record
@@ -2445,7 +2596,7 @@ class Runbook:
                     opened.append(proposal)
                 if record.kind == 'step' and record.schema is not None:
                     schemas[files.schema_path(record)] = record.schema
-                    log.append(f'{record.label}: launched')
+                    log.append(f'{record.label}: launched{_launched_how(record, replay.labels)}')
                 elif record.kind == 'human':
                     log.append(f'{record.label}: asked: {proposal.question}')
             for update in plan.updates:
@@ -2629,6 +2780,37 @@ class Runbook:
                 file=sys.stderr,
             )
             return 2
+
+
+def _launched_how(record: CallRecord, labels: dict[str, CallRecord]) -> str:
+    """What a launch's line in progress.md says after `launched` when the flow asked for a session."""
+    root = _session_root(record, labels)
+    if root is None:
+        return ''
+    if record.new_session:
+        return f' as a new subagent, the session of {root} takes no more messages'
+    return f' into the session of {root}' if record.session else f' as a fork of the session of {root}'
+
+
+def _reply_flags(args: list[str]) -> tuple[str, bool, str | None]:
+    """The reply as passed, whether --new-session was given, and the id given with --session, from what follows the
+    call in a reply command."""
+    rest: list[str] = []
+    new_session, session_id = False, None
+    words = iter(args)
+    for arg in words:
+        if arg == '--new-session':
+            new_session = True
+        elif arg == '--session':
+            session_id = next(words, '')
+        else:
+            rest.append(arg)
+    bad_id = session_id is not None and (
+        not session_id.strip() or session_id.startswith('--') or '\n' in session_id or '\r' in session_id
+    )
+    if len(rest) != 1 or bad_id:
+        raise CommandError(f'usage: flow.py <run> reply {COMMANDS["reply"].usage}. --session takes a one-line id')
+    return rest[0], new_session, session_id
 
 
 def _check_strings(step: str, parameter: str, values: Iterable[Any], empty_ok: bool = False) -> None:
@@ -2962,7 +3144,7 @@ def _parse_answer(raw: str, step: HumanStep) -> tuple[str, dict[str, Any]]:
 
 COMMANDS: dict[str, Command] = {
     'start': Command(Runbook._start, "['<inputs JSON>']", 0, 1),
-    'reply': Command(Runbook._reply, "<call> '<reply JSON>'", 2, 2),
+    'reply': Command(Runbook._reply, "<call> [--new-session] [--session <id>] '<reply JSON>'", 2, 5),
     'answer': Command(Runbook._answer, "<call> '<choice or JSON object>' ['<verbatim words>' | -]", 2, 3),
     'interrupted': Command(Runbook._interrupted, '<call>', 1, 1),
     'relaunch': Command(Runbook._relaunch, '<call>', 1, 1),

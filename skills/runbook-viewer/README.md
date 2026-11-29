@@ -15,7 +15,7 @@ On the left is the tree of steps, the same as `flow.py <run> status` prints. Eac
 - `!` blocked
 - `·` not started yet
 
-The steps of a parallel or a foreach are grouped under a line that counts its items or branches by status, and each item or branch gets one row with the step it is on now or the one it ended with. `review#2` is the second run of `review`, and `fix@2` is `fix` started again after it was interrupted. Below the tree are the run's own files: `brief.md`, `progress.md`, the diff, and the item list of each foreach. Click a row to see everything that happened in it on the right: every attempt with its lines from `progress.md` and the files it wrote, a code step's log among them, markdown rendered, diffs coloured.
+The steps of a parallel or a foreach are grouped under a line that counts its items or branches by status, and each item or branch gets one row with the step it is on now or the one it ended with. `review#2` is the second run of `review`, and `fix@2` is `fix` started again after it was interrupted. Below the tree are the run's own files: `brief.md`, `progress.md`, the diff, and the item list of each foreach. Click a row to see everything that happened in it on the right: every attempt with its lines from `progress.md` and the files it wrote, a code step's log among them, markdown rendered, diffs coloured. An attempt's header names its executor and, for a step that was to continue or fork the session of an earlier one, that session.
 
 The page refreshes every two seconds and follows the run, jumping to the running step or to the question waiting for you. Clicking a row stops that, and "following" turns it back on. The page only shows the run. You answer the orchestrator's questions in the chat.
 
