@@ -33,7 +33,6 @@ description: <What this runbook does, in one sentence, and the inputs it takes.>
 - `repo`: <the repository root, or how it is chosen>
 - `<input>`: <where it comes from, how to ask if missing. A text longer than a line is saved to `<run>/<name>.md` and passed to `start` as that file name>
 - `run-id`: given only to resume an interrupted run
-- `executors`: given only when the human asks for another model, tool or effort for part of this run, as Starting in the Execution rules says
 - Smoke input: <a small input with a predictable path through the flow. Who cleans up after it>
 
 ## Run directory
@@ -71,7 +70,7 @@ Nothing else. No command beyond these, no reading of `flow.py`, `state.json`, `p
 
 Starting
 
-- The human asks to run part of this run's work on another model, tool or effort: before `start`, run `python3 <skill>/flow.py --executors`. It lists the runbook's executors with their descriptions. For each executor the request is about, write a one-line description that makes the change and keeps the rest of the listed one. Pass them to `start` among the inputs: `"executors": {"<name>": "<description>"}`. `flow.py` prints that description with every launch of the executor to the end of the run, after a resume too. When the request covers only some of those launches, such as the first review alone, tell the human the description would hold for all of them, and ask whether to pass it. A part of the request no executor covers is the human's instruction for the steps `flow.py` lists with no executor.
+- The human asks to run part of this run's work on another model, tool or effort: run `python3 <skill>/flow.py --executors` before `start`, and do what it prints.
 - The run directory is `.agent-runbooks/runs/<YYYYMMDD>-<slug>` under the directory your session started in, with today's local date. Run `python3 <skill>/flow.py <run> start '<the inputs you were given, as one JSON object>'` first, with every input the Inputs section saves to a file given as that file name: it creates the directory, or refuses because it exists, in which case add `-2`, `-3` to the name and start again. Then save the input files the Inputs section names into the directory it created.
 - Resume: `python3 <skill>/flow.py <run>`.
 

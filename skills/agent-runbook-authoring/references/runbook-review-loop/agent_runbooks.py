@@ -12,7 +12,7 @@ generator under @rb.flow, and ends with rb.main(). The orchestrator then talks t
     flow.py <run>                                  nothing new: print what is pending
     flow.py <run> status [--tail N]                print the run's status, or only its last N rows, and change nothing
     flow.py --check                                validate the declarations
-    flow.py --executors                            list the executors and their descriptions
+    flow.py --executors                            list the executors, and how `start` takes other descriptions
 
 A code step runs inside whichever of these commands reaches it, so a command takes as long as the code it runs.
 
@@ -1504,11 +1504,25 @@ TEXT = {
     'missing_input': '<not among the inputs>',
     'missing_executor': '<executor not declared>',
     'executor': 'executor `{name}`: {description}',
-    'executors_given': (
-        'A run takes another description for an executor among the inputs of `start`, '
-        '"executors": {"<name>": "<description>"}. It replaces the listed description whole.'
+    'executors_start': (
+        'To give this run another description for one of them, add "executors": {"<name>": "<description>"} '
+        'to the inputs of `start`.'
     ),
-    'no_executors': 'flow.py declares no executors, so `start` takes none.',
+    'executors_whole': (
+        'A description is one line and replaces the listed one whole, so keep what the human did not ask to change.'
+    ),
+    'executors_every_launch': (
+        'It holds for every launch of its executor to the end of the run. When the request covers only some of '
+        'those launches, such as the first review alone, tell the human so and ask whether to pass it.'
+    ),
+    'executors_rest': (
+        "A part of the request no executor covers is the human's instruction for the steps `flow.py` lists with no "
+        'executor.'
+    ),
+    'no_executors': (
+        "flow.py declares no executors, so `start` takes none. The request is the human's instruction for the steps "
+        '`flow.py` lists with no executor.'
+    ),
 }
 
 
@@ -2440,11 +2454,12 @@ class Runbook:
         return problems
 
     def executors_text(self) -> list[str]:
-        """The executors as flow.py declares them, and how a run is given other descriptions."""
+        """The executors as flow.py declares them, and what the orchestrator does with a request for another model."""
         if not self.executors:
             return [TEXT['no_executors']]
         listed = [TEXT['executor'].format(name=e.name, description=e.description) for e in self.executors.values()]
-        return [*listed, TEXT['executors_given']]
+        how = (TEXT[key] for key in ('executors_start', 'executors_whole', 'executors_every_launch', 'executors_rest'))
+        return [*listed, *how]
 
     # ---------- commands ----------
 

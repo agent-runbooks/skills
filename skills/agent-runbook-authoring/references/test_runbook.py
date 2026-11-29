@@ -1587,13 +1587,22 @@ class GivenExecutorsTest(RunbookTestCase):
             [
                 'executor `strong`: Strong model',
                 'executor `light`: Light model',
-                'A run takes another description for an executor among the inputs of `start`, '
-                '"executors": {"<name>": "<description>"}. It replaces the listed description whole.',
+                'To give this run another description for one of them, add "executors": {"<name>": "<description>"} '
+                'to the inputs of `start`.',
+                'A description is one line and replaces the listed one whole, so keep what the human did not ask to '
+                'change.',
+                'It holds for every launch of its executor to the end of the run. When the request covers only some '
+                'of those launches, such as the first review alone, tell the human so and ask whether to pass it.',
+                "A part of the request no executor covers is the human's instruction for the steps `flow.py` lists "
+                'with no executor.',
             ],
         )
         self.assertEqual(
             self.listed(self.declared(linear_without_executors)),
-            ['flow.py declares no executors, so `start` takes none.'],
+            [
+                "flow.py declares no executors, so `start` takes none. The request is the human's instruction for "
+                'the steps `flow.py` lists with no executor.'
+            ],
         )
         self.assertFalse(os.path.exists(self.run_dir))
 

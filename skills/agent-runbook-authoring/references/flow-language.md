@@ -117,7 +117,7 @@ python3 flow.py <run> start '{"brief": "brief.md", "repo": "/tmp/x", "executors"
 - A name `flow.py` does not declare, or a description that is not one line of text, refuses the start, naming the executor.
 - A step with no executor has no name to take a description under. It stays with the orchestrator's settings and the human's instructions.
 
-`python3 flow.py --executors` prints the declared executors with their descriptions. The orchestrator runs it before `start` when the human asks for another model, tool or effort, since it never reads `flow.py`.
+`python3 flow.py --executors` prints the declared executors with their descriptions, and what the orchestrator does with a request for another one: how `start` takes a description, that it replaces the declared one whole, and that it asks the human first when the request covers only some launches of an executor. The orchestrator runs it before `start` when the human asks for another model, tool or effort, since it never reads `flow.py`.
 
 ## `rb.step(name, ...)`
 
