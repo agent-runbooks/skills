@@ -198,6 +198,15 @@ def linear(rb: Runbook) -> None:
         return end('ready', 'read <run>/b.md')
 
 
+def linear_without_executors(rb: Runbook) -> None:
+    first = rb.step('first', prompt='prompts/a.md')
+
+    @rb.flow
+    def main(ctx):
+        yield first()
+        return end('ready')
+
+
 def review_loop(rb: Runbook) -> None:
     """The flow of runbook-review-loop."""
     strong, light = executors(rb)
@@ -1157,6 +1166,7 @@ class StartTest(RunbookTestCase):
                 'runbook': 'runbook-test',
                 'status': 'running',
                 'inputs': {'repo': '/repo', 'rounds': 2},
+                'executors': {},
                 'calls': [
                     {
                         'id': 'main/first',
@@ -1295,8 +1305,8 @@ class InputsTest(RunbookTestCase):
 
     def test_a_default_is_not_shared_between_runs(self) -> None:
         spec = {'tags': ['x']}
-        agent_runbooks._resolve_inputs(spec, {})['tags'].append('y')
-        self.assertEqual(agent_runbooks._resolve_inputs(spec, {})['tags'], ['x'])
+        agent_runbooks._resolve_inputs(spec, {})[0]['tags'].append('y')
+        self.assertEqual(agent_runbooks._resolve_inputs(spec, {})[0]['tags'], ['x'])
 
     def test_wrong_types(self) -> None:
         err = self.fails(self.rb, 'start', '{"repo": "/repo", "ticket": 5, "rounds": true, "strict": "yes"}')
@@ -1397,6 +1407,195 @@ class InputsTest(RunbookTestCase):
         rb = self.runbook(declare)
         self.start(rb)
         self.assertEqual(self.messages['main/work'][3:5], ['tags: ["a"]', 'note: "two\\nlines"'])
+
+
+class GivenExecutorsTest(RunbookTestCase):
+    """`start` takes descriptions for declared executors, and the run prints them with every launch of those."""
+
+    def declared(self, declare: Callable[[Runbook], None], **descriptions: str) -> Runbook:
+        """A Runbook of <here>/flow.py with repo=str and these executors, each name with its description."""
+        with mock.patch.object(sys, 'argv', [os.path.join(self.here, 'flow.py')]):
+            rb = Runbook()
+        rb.inputs(repo=str)
+        for name, description in descriptions.items():
+            rb.executor(name, description)
+        declare(rb)
+        return rb
+
+    def refused(self, rb: Runbook, **given: object) -> str:
+        err = self.fails(rb, 'start', json.dumps({'repo': '/repo', **given}))
+        self.assertFalse(os.path.exists(self.run_dir))
+        return err
+
+    def listed(self, rb: Runbook) -> list[str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = rb.main(['flow.py', '--executors'])
+        self.assertEqual(code, 0)
+        return out.getvalue().splitlines()
+
+    def test_a_launch_prints_the_description_start_was_given(self) -> None:
+        rb = self.runbook(linear)
+        out = self.start(rb, executors={'light': 'another vendor, high effort'})
+        self.assertEqual(
+            self.first_line(out),
+            'launch step `main/first` as a new subagent, executor `light`: another vendor, high effort',
+        )
+        self.assertEqual(self.state()['executors'], {'light': {'description': 'another vendor, high effort'}})
+        self.assertEqual(self.state()['inputs'], {'repo': '/repo'})
+        self.assertEqual(
+            self.progress(),
+            (
+                '# Run run\n\nRunbook `runbook-test`. State in `state.json`. Inputs:\n\n- repo: /repo\n\n## Log\n\n'
+                '- start: executor `light`: another vendor, high effort\n- main/first: launched\n'
+            ),
+        )
+        out = self.reply(rb, 'main/first')
+        self.assertEqual(
+            self.first_line(out), 'launch step `main/second` as a new subagent, executor `strong`: Strong model'
+        )
+
+    def test_every_call_of_the_executor_takes_it(self) -> None:
+        def declare(rb: Runbook) -> None:
+            strong, light = executors(rb)
+            work = rb.step('work', executor=strong, prompt='prompts/a.md')
+            bare = rb.step('bare', prompt='prompts/b.md')
+
+            @rb.flow
+            def main(ctx):
+                yield parallel('picks', a=work(executor=light), b=work(executor='light'), c=work(), d=bare())
+                return end('ready')
+
+        rb = self.runbook(declare)
+        out = self.start(rb, executors={'light': 'given'})
+        self.assertEqual(
+            [line for line in out.splitlines() if line.startswith('launch step')],
+            [
+                'launch step `main/picks/a` as a new subagent, executor `light`: given',
+                'launch step `main/picks/b` as a new subagent, executor `light`: given',
+                'launch step `main/picks/c` as a new subagent, executor `strong`: Strong model',
+                'launch step `main/picks/d` as a new subagent',
+            ],
+        )
+        out = self.call(rb, 'interrupted', 'main/picks/a')
+        self.assertEqual(
+            self.first_line(out), 'launch step `main/picks/a@2` as a new subagent, executor `light`: given'
+        )
+
+    def test_a_call_into_a_session_and_a_fork_take_it(self) -> None:
+        def declare(rb: Runbook) -> None:
+            strong, _ = executors(rb)
+            implement = rb.step('implement', executor=strong, prompt='prompts/a.md')
+            fix = rb.step('fix', executor=strong, prompt='prompts/b.md')
+
+            @rb.flow
+            def main(ctx):
+                impl = yield implement()
+                yield fork_session(impl, fix())
+                yield continue_session(impl, fix())
+                return end('ready')
+
+        rb = self.runbook(declare)
+        self.start(rb, executors={'strong': 'given'})
+        fork = self.first_line(self.reply(rb, 'main/implement'))
+        self.assertTrue(fork.startswith('launch step `main/fix` as a fork of the session of `main/implement`'), fork)
+        self.assertTrue(fork.endswith(', executor `strong`: given'), fork)
+        follow_up = self.first_line(self.reply(rb, 'main/fix'))
+        self.assertTrue(follow_up.startswith('send step `main/fix#2` as a follow-up message'), follow_up)
+        self.assertTrue(follow_up.endswith(', executor `strong`: given'), follow_up)
+
+    def test_a_resumed_run_keeps_it_and_reads_the_other_executors_from_flow_py(self) -> None:
+        self.start(self.runbook(linear), executors={'light': 'given'})
+        edited = self.declared(linear, strong='Strongest model', light='Lightest model')
+        out = self.call(edited, 'interrupted', 'main/first')
+        self.assertEqual(self.first_line(out), 'launch step `main/first@2` as a new subagent, executor `light`: given')
+        out = self.reply(edited, 'main/first@2')
+        self.assertEqual(
+            self.first_line(out), 'launch step `main/second` as a new subagent, executor `strong`: Strongest model'
+        )
+        self.assertEqual(self.state()['executors'], {'light': {'description': 'given'}})
+        self.assertEqual(self.progress().count('- start: executor'), 1)
+
+    def test_a_run_of_an_engine_before_2_5_goes_on_with_the_declared_ones(self) -> None:
+        rb = self.runbook(linear)
+        self.start(rb)
+        state = self.state()
+        del state['executors']
+        with open(os.path.join(self.run_dir, 'state.json'), 'w') as f:
+            json.dump(state, f)
+        out = self.call(rb, 'interrupted', 'main/first')
+        self.assertEqual(
+            self.first_line(out), 'launch step `main/first@2` as a new subagent, executor `light`: Light model'
+        )
+        self.assertEqual(self.state()['executors'], {})
+
+    def test_an_empty_object_gives_none(self) -> None:
+        rb = self.runbook(linear)
+        out = self.start(rb, executors={})
+        self.assertEqual(
+            self.first_line(out), 'launch step `main/first` as a new subagent, executor `light`: Light model'
+        )
+        self.assertEqual(self.state()['executors'], {})
+        self.assertNotIn('- start:', self.progress())
+
+    def test_a_name_that_is_not_declared_refuses_the_start(self) -> None:
+        err = self.refused(self.runbook(linear), executors={'reviewer': 'given', 'light': 'given', 'first': 'given'})
+        self.assertEqual(
+            err,
+            "flow.py: start: executor 'reviewer' is not declared; executor 'first' is not declared; "
+            'flow.py declares `strong`, `light`\n',
+        )
+        err = self.refused(self.declared(linear_without_executors), executors={'light': 'given'})
+        self.assertEqual(err, "flow.py: start: executor 'light' is not declared; flow.py declares no executors\n")
+
+    def test_a_description_is_one_line_of_text(self) -> None:
+        rb = self.runbook(linear)
+        for value, shown in ((5, '5'), (None, 'null'), ({'description': 'given'}, '{"description": "given"}')):
+            with self.subTest(value=value):
+                err = self.refused(rb, executors={'light': value})
+                self.assertIn(f"executor 'light': description takes a string, got {shown}", err)
+        for value in ('', '  ', 'two\nlines', 'a line\n', 'two\rlines', 'two\u2028lines'):
+            with self.subTest(value=value):
+                err = self.refused(rb, executors={'light': value})
+                self.assertIn("executor 'light': description takes one line that is not blank", err)
+
+    def test_executors_is_an_object(self) -> None:
+        rb = self.runbook(linear)
+        for value in ('light', ['light'], None):
+            with self.subTest(value=value):
+                err = self.refused(rb, executors=value)
+                self.assertIn('executors must be a JSON object of executor names, each with its description', err)
+
+    def test_the_problems_of_the_inputs_and_of_the_executors_come_together(self) -> None:
+        err = self.refused(self.runbook(linear, ticket=str), extra=1, executors={'light': 5, 'strong': 'given'})
+        self.assertEqual(
+            err,
+            "flow.py: start: input 'ticket' is required; input 'extra' is not declared; "
+            "executor 'light': description takes a string, got 5\n",
+        )
+
+    def test_no_input_takes_the_name(self) -> None:
+        with mock.patch.object(sys, 'argv', [os.path.join(self.here, 'flow.py')]):
+            rb = Runbook()
+        with self.assertRaisesRegex(ValueError, "inputs: 'executors' is not a name for an input"):
+            rb.inputs(repo=str, executors='light')
+        self.assertEqual(rb.input_spec, {})
+
+    def test_flow_py_lists_its_executors(self) -> None:
+        self.assertEqual(
+            self.listed(self.runbook(linear)),
+            [
+                'executor `strong`: Strong model',
+                'executor `light`: Light model',
+                'A run takes another description for an executor among the inputs of `start`, '
+                '"executors": {"<name>": "<description>"}. It replaces the listed description whole.',
+            ],
+        )
+        self.assertEqual(
+            self.listed(self.declared(linear_without_executors)),
+            ['flow.py declares no executors, so `start` takes none.'],
+        )
+        self.assertFalse(os.path.exists(self.run_dir))
 
 
 class AttemptTest(RunbookTestCase):

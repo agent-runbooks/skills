@@ -1,6 +1,6 @@
 # Writing flow.py
 
-`flow.py` declares the steps of a runbook in Python, on top of the engine `agent_runbooks.py`, which is copied from this skill unchanged or declared from PyPI as `template.md` shows, and imported as `agent_runbooks` either way. It writes the flow as one generator that calls the steps. `flow.py` is also the command the orchestrator runs: the engine gives it `start`, `reply`, `answer`, `interrupted`, `relaunch`, `log`, `status`, the call without a command that resumes the run, and `--check`. This is the language of engine 2.x. The 1.x language and how to port from it are in [`CHANGELOG.md`](../CHANGELOG.md).
+`flow.py` declares the steps of a runbook in Python, on top of the engine `agent_runbooks.py`, which is copied from this skill unchanged or declared from PyPI as `template.md` shows, and imported as `agent_runbooks` either way. It writes the flow as one generator that calls the steps. `flow.py` is also the command the orchestrator runs: the engine gives it `start`, `reply`, `answer`, `interrupted`, `relaunch`, `log`, `status`, the call without a command that resumes the run, `--check` and `--executors`. This is the language of engine 2.x. The 1.x language and how to port from it are in [`CHANGELOG.md`](../CHANGELOG.md).
 
 ```python
 #!/usr/bin/env python3
@@ -96,7 +96,7 @@ if __name__ == '__main__':
 
 ## `rb.inputs(...)`
 
-The inputs of a run, by name. A type (`str`, `int`, `bool`) is a required input. A value is a default of its type. `start` takes the inputs the orchestrator was given, applies the defaults, refuses wrong types and unknown names, and records the result. `repo` is always among them. The flow reads them as `ctx.inputs.<name>`.
+The inputs of a run, by name. A type (`str`, `int`, `bool`) is a required input. A value is a default of its type. `start` takes the inputs the orchestrator was given, applies the defaults, refuses wrong types and unknown names, and records the result. `repo` is always among them. The flow reads them as `ctx.inputs.<name>`. An input named `executors` raises `ValueError`: under that key `start` takes the run's executor descriptions, see below.
 
 ## `rb.executor(name, description)`
 
@@ -105,6 +105,19 @@ Declares an executor and returns it for the steps to take: `coder = rb.executor(
 An executor is optional: a step without one is launched as any subagent of the orchestrator's own, by its general settings. Declare one when the step needs launch settings of its own, or when the human's rules should match its kind of work. The description says what the executor does, `finds call sites, no judgement`, and names only what the step requires: a model, an effort, a working directory, another tool. A named model overrides the one the human picked, so name it only when the step needs that one: `the strongest model of the vendor, high effort`. A constraint narrows the choice without naming one: `a model from another vendor than the orchestrator`. The engine prints ``launch step `<call>` as a new subagent, executor `<name>`: <description>`` with every launch of its steps, so the orchestrator never looks it up.
 
 Name a tool by what it is, with a harness's name for it in brackets at most: a description that says only `the Agent tool` runs in one harness. A step takes the executor, so it is declared before the steps that use it. A call picks another with `executor=`: `review(executor=other)`, or by name when a run input picks it, `review(executor=ctx.inputs.reviewer)`.
+
+A run can take another description for a declared executor, which sends this run's reviews to another vendor, for example. `start` reads it from `executors` among the inputs:
+
+```
+python3 flow.py <run> start '{"brief": "brief.md", "repo": "/tmp/x", "executors": {"other": "reviews code, the strongest model of another vendor, working directory = repo"}}'
+```
+
+- The description replaces the declared one whole, for every call of that executor in the run, the calls that pick it with `executor=` included. Nothing is merged, so it carries what the declared one said and the run still needs, such as the working directory.
+- The engine records it in `state.json` and prints it with every launch from there: a resume in a new session prints the same description. An executor the run was given nothing for is read from `flow.py` on every command.
+- A name `flow.py` does not declare, or a description that is not one line of text, refuses the start, naming the executor.
+- A step with no executor has no name to take a description under. It stays with the orchestrator's settings and the human's instructions.
+
+`python3 flow.py --executors` prints the declared executors with their descriptions. The orchestrator runs it before `start` when the human asks for another model, tool or effort, since it never reads `flow.py`.
 
 ## `rb.step(name, ...)`
 
@@ -306,8 +319,8 @@ A continued session grows with every round: it carries each earlier message and 
 
 ## Files of a run
 
-- `state.json`: format 2. The run's inputs, its status (`running`, `waiting_for_human` or the end status), and `calls`, one record per attempt in the order they were opened: steps, human steps and code steps, and the records of parallels, foreaches and items. Each holds `id` (the address), `attempt`, `kind` (`step`, `human`, `code`, `parallel`, `foreach` or `item`), `step` and `status`; a launch holds the contract its executor was given, the replies, the replies that did not pass the check; a code call the same contract without an executor, its result, the `pid` of the process that runs it and its `log`. A step's record also holds its executor session, see [`progress-file.md`](progress-file.md). Written by `agent_runbooks.py` only. An engine that reads another format refuses the run, and `start` refuses a directory that holds a `state.json`.
-- `progress.md`: the inputs and a text log, one line per launch, reply, question, answer and end. Append-only, for humans.
+- `state.json`: format 2. The run's inputs, the executor descriptions `start` was given, its status (`running`, `waiting_for_human` or the end status), and `calls`, one record per attempt in the order they were opened: steps, human steps and code steps, and the records of parallels, foreaches and items. Each holds `id` (the address), `attempt`, `kind` (`step`, `human`, `code`, `parallel`, `foreach` or `item`), `step` and `status`; a launch holds the contract its executor was given, the replies, the replies that did not pass the check; a code call the same contract without an executor, its result, the `pid` of the process that runs it and its `log`. A step's record also holds its executor session, see [`progress-file.md`](progress-file.md). Written by `agent_runbooks.py` only. An engine that reads another format refuses the run, and `start` refuses a directory that holds a `state.json`.
+- `progress.md`: the inputs and a text log: one line per executor description `start` was given, then one per launch, reply, question, answer and end. Append-only, for humans.
 - The steps' output files, `<NN>-<name>`, the indexes, `<NN>-<name>.index.json`, the logs of code calls, `<NN>-<name>.code.log`, and the input files under their own names.
 - `schemas/<NN>-<step>.json`: the JSON Schema of each launch's reply. Written by `agent_runbooks.py` only.
 - `state.lock`: the lock a command holds while it reads and writes the state.

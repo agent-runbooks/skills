@@ -37,7 +37,7 @@ def main(ctx):
         rounds += 1
 ```
 
-A step names its executor by description, such as "the cheapest fast model" or "a model from another vendor". The orchestrating session maps it onto what it can launch: its own subagents, or, with [throng-mcp](https://github.com/agent-runbooks/throng-mcp), Claude Code, Codex or OpenCode, so one run can mix vendors.
+A step names its executor by description, such as "the cheapest fast model" or "a model from another vendor". The orchestrating session maps it onto what it can launch: its own subagents, or, with [throng-mcp](https://github.com/agent-runbooks/throng-mcp), Claude Code, Codex or OpenCode, so one run can mix vendors. One run can replace an executor's description at `start`, with no edit of `flow.py`.
 
 For example, here is how a run of [runbook-review-loop](https://github.com/agent-runbooks/gallery/tree/main/skills/runbook-review-loop) with `maxFixRounds` at 1 ends: `flow.py` prints the run as a markdown table, and the orchestrator shows it in the chat. The links open each step's output, here in the test fixture the run was copied into:
 
