@@ -300,7 +300,7 @@ The orchestrator may not be able to do what the line asks: the session is gone, 
 
 The `reply` command of a call that continues or forks a session has `--session '<…>'` before the JSON, for the id the orchestrator's tool gave the subagent. A call that ran in a session reports that session's id, and one that ran as a new subagent or a fork its own. The engine records it with the session and prints it in a later launch line, ``… the session of `main/implement`, id `a1b2c3` …``. It is a hint for an orchestrator in a new session, and the fallback covers a tool that does not know it.
 
-Sending a message to a finished subagent works with the subagent tools of Claude Code and Codex and with throng. Forking the session of a subagent does not work with any of them today: it takes an executor run as a CLI process, such as `claude -p --resume <id> --fork-session` or `codex exec fork <id>`. Elsewhere a `fork_session` call runs as a new subagent, so keep it for runbooks whose executors can fork.
+What a tool can do with a subagent's session differs between harnesses and changes with their releases, so a runbook never depends on it: a call the orchestrator cannot continue or fork runs as a new subagent.
 
 A continued session grows with every round: it carries each earlier message and whatever the executor read, and the harness compacts it on its own terms. It also keeps the mistakes of its first pass. A reviewer stays independent of the coder by having a session of its own, so pick the calls that gain from the context and leave the rest as new subagents.
 

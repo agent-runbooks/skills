@@ -4,15 +4,14 @@ Versions of the engine, `references/agent_runbooks.py`, named `runbook.py` befor
 
 ## 2.4.0
 
-A call can run in the executor session of an earlier call, or in a fork of it, in place of a new subagent. No change is required in an existing `flow.py`. A runbook takes the new Execution rules from `references/template.md`, and one that declares the engine from PyPI raises its pin to `agent-runbooks>=2.4.0,<3`. `state.json` stays format 2, with six new keys on a step's record.
+A call can run in the executor session of an earlier call, or in a fork of it, in place of a new subagent. No change is required in an existing `flow.py`. A runbook takes the new Execution rules from `references/template.md`, and one that declares the engine from PyPI raises its pin to `agent-runbooks>=2.4.0,<3`.
 
-- Two functions wrap a step call, and the flow yields what they return: `yield continue_session(impl, fix())`. `continue_session` sends the step's message into the session of the call `impl` is the result of, as a follow-up message. The coder then fixes in the session that wrote the code. `fork_session(impl, fix())` asks for a new session that starts with a copy of that one, so branches of a `parallel` or items of a `foreach` can each start from the same conversation. Both take the result of a step call of the same executor, or `None`, which leaves the call a new subagent. Any other value stops the command as a defect of `flow.py`. So does a call into a session while another call runs in it, or launched together with a fork of it.
-- The launch line says which it is: ``send step `main/fix` as a follow-up message into the session of `main/implement` ``, or ``launch step `main/variants/a` as a fork of the session of `main/implement` ``. The message is the whole step message either way. Under it `flow.py` prints the command for the case where the session is gone or the tool cannot do it: the orchestrator launches a new subagent with the same message and records the reply with `reply <call> --new-session`. The new subagent reads and writes the files its message names, as any launch does.
-- A session belongs to the launch that opened it. A chain `last = yield continue_session(last, fix())` stays in one session, and after a call that ran as a new subagent it goes on in that call's session. A session that could not be continued takes no more messages: a later call that continues it is launched as a new subagent, and a fork of it is still tried.
-- The reply command of a call that continues or forks a session has `--session '<…>'` before the JSON, for the id the orchestrator's tool gave the subagent. The engine records it as the session's `session_id` and prints it with a later launch into that session or a fork of it, for an orchestrator that resumed the run in a new session to try. Other launches print the command they printed before.
-- `progress.md` says how each such call was launched: `launched into the session of main/implement`, `launched as a fork of the session of main/implement`, `ran as a new subagent, the session of main/implement could not be continued`.
-- Claude Code's subagent tool and throng continue a finished subagent's session and cannot fork it. Claude Code's fork copies the orchestrator's own conversation. An executor run as a CLI process can be forked: `claude -p --resume <id> --fork-session`, `codex exec fork <id>`. Where the tool has no fork, a `fork_session` call runs as a new subagent.
-- The viewer shows, in a call's header, the session it ran in or forked.
+- `yield continue_session(impl, fix())` sends the step's message into the session of the call `impl` is the result of: the coder fixes in the session that wrote the code. `fork_session(impl, fix())` asks for a new session that starts with a copy of that one, so branches of a `parallel` can each start from the same conversation.
+- When the orchestrator cannot do it, it launches a new subagent with the same message and records the reply with `reply <call> --new-session`. `flow.py` prints that command under the launch.
+- One session runs one call at a time: two calls into one session at once stop the command as a defect of `flow.py`. Forks of one session launch together.
+- `state.json` stays format 2, with six new keys on a step's record. `progress.md` and the viewer say which session a call ran in or forked.
+
+The rules in full: Sessions in [`references/flow-language.md`](references/flow-language.md).
 
 ## 2.3.0
 
