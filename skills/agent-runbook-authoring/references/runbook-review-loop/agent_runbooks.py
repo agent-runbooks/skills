@@ -12,6 +12,7 @@ generator under @rb.flow, and ends with rb.main(). The orchestrator then talks t
     flow.py <run>                                  nothing new: print what is pending
     flow.py <run> status [--tail N]                print the run's status, or only its last N rows, and change nothing
     flow.py --check                                validate the declarations
+    flow.py --executors                            list the executors, and how `start` takes other descriptions
 
 A code step runs inside whichever of these commands reaches it, so a command takes as long as the code it runs.
 
@@ -20,6 +21,8 @@ A code step runs inside whichever of these commands reaches it, so a command tak
 declares reply fields. One argument may be `-` to read it from stdin, for text with quotes in it. `reply` takes two
 optional flags before the JSON: `--session <id>`, the id the orchestrator's tool gave the subagent, and
 `--new-session`, for a step that was to continue or fork a session and ran as a new subagent instead.
+`start` takes `executors` among the inputs: a JSON object of declared executor names, each with its description
+for this run.
 
 Source: https://github.com/agent-runbooks/skills/tree/main/skills/agent-runbook-authoring
 Each release is tagged agent-runbook-authoring/v<__version__>. Changes to the flow.py API: CHANGELOG.md there.
@@ -29,7 +32,7 @@ imports agent_runbooks the same way from a copy next to it and from the package.
 
 from __future__ import annotations
 
-__version__ = '2.4.0'
+__version__ = '2.5.0'
 
 import sys
 
@@ -172,6 +175,8 @@ OnItemFailure = Literal['fail', 'skip']
 # Keys of the reply JSON beside the fields: a step's reply field cannot take them, nor `choice` a human step's.
 RESERVED = ('status', 'reason')
 RESERVED_HUMAN = (*RESERVED, 'choice')
+# The key of the `start` JSON that holds the run's executor descriptions: no input takes the name.
+EXECUTORS_KEY = 'executors'
 # Step, group and item names: they are parts of an address, where / # @ [ ] have a meaning.
 NAME = re.compile(r'[A-Za-z0-9_.-]+')
 
@@ -566,6 +571,8 @@ class RunState:
     status: str
     inputs: dict[str, Any]
     calls: list[CallRecord]
+    # The descriptions `start` was given, by executor name: they stand in for the declared ones through the run.
+    executors: dict[str, str] = field(default_factory=dict)
 
     @staticmethod
     def path(run_dir: str) -> str:
@@ -583,7 +590,11 @@ class RunState:
                 f'{path} is format {data.get("format", 1)}, and agent_runbooks.py {__version__} reads format {FORMAT}. '
                 'A run of another engine version does not load: start a new run.'
             )
-        state = cls(runbook=data['runbook'], status=data['status'], inputs=data['inputs'], calls=[])
+        # The state.json of an engine before 2.5.0 has no such key.
+        executors = {name: given['description'] for name, given in data.get('executors', {}).items()}
+        state = cls(
+            runbook=data['runbook'], status=data['status'], inputs=data['inputs'], calls=[], executors=executors
+        )
         for record in data['calls']:
             state.append(CallRecord.from_json(record))
         return state
@@ -595,6 +606,7 @@ class RunState:
             runbook=self.runbook,
             status=self.status,
             inputs=self.inputs,
+            executors={name: {'description': description} for name, description in self.executors.items()},
             calls=[c.to_json() for c in self.calls],
         )
         try:
@@ -734,21 +746,24 @@ class RunFiles:
 
 
 class ProgressLog:
-    """<run>/progress.md: the inputs, then one line per event. Append-only."""
+    """<run>/progress.md: the inputs, then one line per event, first the executor descriptions `start` was given.
+    Append-only."""
 
     def __init__(self, run_dir: str) -> None:
         self.run_dir = run_dir
         self.path = os.path.join(run_dir, 'progress.md')
 
-    def create(self, runbook: str, inputs: dict[str, Any]) -> None:
+    def create(self, runbook: str, inputs: dict[str, Any], executors: dict[str, str]) -> None:
         values = ''.join(
             f'- {k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}\n' for k, v in inputs.items()
         )
+        # Log lines and not a part of the header: runbook-viewer finds `## Log` by counting the inputs.
+        given = ''.join(f'- start: executor `{name}`: {description}\n' for name, description in executors.items())
         with open(self.path, 'w', encoding='utf-8') as f:
             f.write(
                 f'# Run {os.path.basename(self.run_dir)}\n\n'
                 f'Runbook `{runbook}`. State in `state.json`. Inputs:\n\n'
-                f'{values}\n## Log\n\n'
+                f'{values}\n## Log\n\n{given}'
             )
 
     def append(self, line: str) -> None:
@@ -1488,6 +1503,26 @@ TEXT = {
     'missing_repo': '<repo: not among the inputs>',
     'missing_input': '<not among the inputs>',
     'missing_executor': '<executor not declared>',
+    'executor': 'executor `{name}`: {description}',
+    'executors_start': (
+        'To give this run another description for one of them, add "executors": {"<name>": "<description>"} '
+        'to the inputs of `start`.'
+    ),
+    'executors_whole': (
+        'A description is one line and replaces the listed one whole, so keep what the human did not ask to change.'
+    ),
+    'executors_every_launch': (
+        'It holds for every launch of its executor to the end of the run. When the request covers only some of '
+        'those launches, such as the first review alone, tell the human so and ask whether to pass it.'
+    ),
+    'executors_rest': (
+        "A part of the request no executor covers is the human's instruction for the steps `flow.py` lists with no "
+        'executor.'
+    ),
+    'no_executors': (
+        "flow.py declares no executors, so `start` takes none. The request is the human's instruction for the steps "
+        '`flow.py` lists with no executor.'
+    ),
 }
 
 
@@ -1642,9 +1677,9 @@ class Renderer:
         )
         if record.executor is not None:
             executor = self.rb.executors.get(record.executor)
+            declared = executor.description if executor else TEXT['missing_executor']
             headline += TEXT['launch_executor'].format(
-                executor=record.executor,
-                spec=executor.description if executor else TEXT['missing_executor'],
+                executor=record.executor, spec=self.state.executors.get(record.executor, declared)
             )
         if step.side_effects:
             headline += TEXT['launch_side_effects'].format(side_effects=step.side_effects)
@@ -2128,7 +2163,8 @@ def _is_of_type(value: Any, typ: type) -> bool:
     return isinstance(value, typ) and not (typ is int and isinstance(value, bool))
 
 
-def _resolve_inputs(spec: dict[str, Any], given: dict[str, Any]) -> dict[str, Any]:
+def _resolve_inputs(spec: dict[str, Any], given: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The run's inputs, and what is wrong with the given ones."""
     inputs: dict[str, Any] = {}
     problems: list[str] = []
     for name, declared in spec.items():
@@ -2144,9 +2180,29 @@ def _resolve_inputs(spec: dict[str, Any], given: dict[str, Any]) -> dict[str, An
         else:
             inputs[name] = copy.deepcopy(declared)
     problems += [f'input {name!r} is not declared' for name in given if name not in spec]
-    if problems:
-        raise CommandError('start: ' + '; '.join(problems))
-    return inputs
+    return inputs, problems
+
+
+def _resolve_executors(declared: dict[str, Executor], given: Any) -> tuple[dict[str, str], list[str]]:
+    """The descriptions `start` was given for this run by executor name, and what is wrong with them."""
+    if not isinstance(given, dict):
+        return {}, [f'{EXECUTORS_KEY} must be a JSON object of executor names, each with its description']
+    executors: dict[str, str] = {}
+    problems: list[str] = []
+    for name, description in given.items():
+        if name not in declared:
+            problems.append(f'executor {name!r} is not declared')
+        elif not isinstance(description, str):
+            problems.append(f'executor {name!r}: description takes a string, got {json.dumps(description)}')
+        # splitlines, as runbook-viewer reads progress.md: a form feed or U+2028 ends a line there too.
+        elif not description.strip() or description.splitlines() != [description]:
+            problems.append(f'executor {name!r}: description takes one line that is not blank')
+        else:
+            executors[name] = description
+    if any(name not in declared for name in given):
+        names = ', '.join(f'`{name}`' for name in declared)
+        problems.append(f'flow.py declares {names}' if names else 'flow.py declares no executors')
+    return executors, problems
 
 
 # ---------- runbook ----------
@@ -2184,6 +2240,10 @@ class Runbook:
 
     def inputs(self, **spec: Any) -> None:
         """Inputs of a run. A type (str, int, bool) is required; a value is a default of its type."""
+        if EXECUTORS_KEY in spec:
+            raise ValueError(
+                f'inputs: {EXECUTORS_KEY!r} is not a name for an input: start takes executor descriptions under it'
+            )
         self.input_spec = spec
 
     def executor(self, name: str, description: str) -> Executor:
@@ -2393,6 +2453,14 @@ class Runbook:
                 problems.append(f'step {n}: input {item!r} is not a declared run input')
         return problems
 
+    def executors_text(self) -> list[str]:
+        """The executors as flow.py declares them, and what the orchestrator does with a request for another model."""
+        if not self.executors:
+            return [TEXT['no_executors']]
+        listed = [TEXT['executor'].format(name=e.name, description=e.description) for e in self.executors.values()]
+        how = (TEXT[key] for key in ('executors_start', 'executors_whole', 'executors_every_launch', 'executors_rest'))
+        return [*listed, *how]
+
     # ---------- commands ----------
 
     def _start(self, run_dir: str, args: list[str]) -> RunState:
@@ -2406,14 +2474,19 @@ class Runbook:
             given = None
         if not isinstance(given, dict):
             raise CommandError('start: inputs must be one JSON object')
-        inputs = _resolve_inputs(self.input_spec, given)
+        executors, executor_problems = _resolve_executors(self.executors, given.pop(EXECUTORS_KEY, {}))
+        inputs, problems = _resolve_inputs(self.input_spec, given)
+        if problems or executor_problems:
+            raise CommandError('start: ' + '; '.join(problems + executor_problems))
         os.makedirs(run_dir, exist_ok=True)
         assert self._lock is not None
         self._lock.acquire()
         if os.path.exists(RunState.path(run_dir)):
             raise CommandError(f'{run_dir} holds a run, started by another command meanwhile.')
-        state = RunState(runbook=os.path.basename(self.here), status='running', inputs=inputs, calls=[])
-        ProgressLog(run_dir).create(state.runbook, inputs)
+        state = RunState(
+            runbook=os.path.basename(self.here), status='running', inputs=inputs, calls=[], executors=executors
+        )
+        ProgressLog(run_dir).create(state.runbook, inputs, executors)
         return state
 
     def _reply(self, run_dir: str, args: list[str]) -> RunState:
@@ -2733,6 +2806,9 @@ class Runbook:
             problems = self.check()
             print('\n'.join(problems) if problems else 'flow.py is consistent.')
             return 1 if problems else 0
+        if argv[1] == '--executors':
+            print('\n'.join(self.executors_text()))
+            return 0
         run_dir = os.path.abspath(argv[1])
         try:
             if self.flow_fn is None:

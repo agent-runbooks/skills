@@ -2,6 +2,17 @@
 
 Versions of the engine, `references/agent_runbooks.py`, named `runbook.py` before 2.0.0. A major version changes the `flow.py` API and says what to change in an existing `flow.py`. Each release is tagged `agent-runbook-authoring/v<version>`.
 
+## 2.5.0
+
+`start` takes new descriptions for declared executors, for one run, so the reviews of a run can go to another vendor without an edit of `flow.py`. A `flow.py` that declares an input named `executors` renames it, and no other `flow.py` changes. A runbook takes the new Execution rules from `references/template.md`, and one that declares the engine from PyPI raises its pin to `agent-runbooks>=2.5.0,<3`.
+
+- `start '{"repo": "…", "executors": {"reviewer": "<description>"}}'` replaces the description of `reviewer` whole, for every launch of that executor in the run. A name `flow.py` does not declare, or a description that is not one line of text, refuses the start.
+- `state.json` stays format 2, with the descriptions under a new key `executors`. A resumed run prints them again, and the description of any other executor comes from `flow.py`, as before. `progress.md` opens its log with one line per description.
+- `flow.py --executors` lists the executors with their descriptions and says how `start` takes another one. The orchestrator runs it before `start` when the human asks for another model, tool or effort.
+- `executors` is no longer a name for an input: `rb.inputs(executors=…)` raises `ValueError`.
+
+The rules in full: `rb.executor` in [`references/flow-language.md`](references/flow-language.md).
+
 ## 2.4.0
 
 A call can run in the executor session of an earlier call, or in a fork of it, in place of a new subagent. No change is required in an existing `flow.py`. A runbook takes the new Execution rules from `references/template.md`, and one that declares the engine from PyPI raises its pin to `agent-runbooks>=2.4.0,<3`.
