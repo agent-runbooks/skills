@@ -8,7 +8,7 @@ The machine state, `"format": 2`: the run's inputs, its status (`running`, `wait
 
 Every record has `id`, the call's address (`main/triage#2`, `main/reviews/a`, `main/fixes[f1]/fix`); `attempt`, 1, then 2 for the attempt an interruption or a relaunch opened; `kind`, one of `step`, `human`, `parallel`, `foreach`, `item`; `step`, the step's or the group's name; `status`, one of `running`, `waiting` (a human step), `done`, `failed`, `blocked`, `cancelled`, `interrupted`; `started_at`, when it was opened, and `ended_at`, when it left `running` or `waiting`. Times are UTC, `2026-10-03T14:05:12Z`. A closed attempt stays in the list with its status, and only the latest attempt of an address is open.
 
-A step or a human step also holds the contract its executor was given and what came back: `executor`, `null` for a human step; `inputs`, the lines the call added; `files_in`, each name it was told to read with its path, `null` for absent; `writes` and `schema`; `reply` as recorded, with `choice` and the step's `reply` fields for a human step; `answer`, the human's words; `files`, what a done launch wrote; `note`, `relaunched on the human's yes` on an attempt the human let go again. A step has `invalid_replies` too: each reply that did not pass the check, as the orchestrator passed it, with what was wrong, `{"reply": "{\"status\": \"done\"}", "problem": "no field 'passed'"}`.
+A step or a human step also holds the contract its executor was given and what came back: `executor`, the executor's name, `null` for a human step and for a step launched without an executor; `inputs`, the lines the call added; `files_in`, each name it was told to read with its path, `null` for absent; `writes` and `schema`; `reply` as recorded, with `choice` and the step's `reply` fields for a human step; `answer`, the human's words; `files`, what a done launch wrote; `note`, `relaunched on the human's yes` on an attempt the human let go again. A step has `invalid_replies` too: each reply that did not pass the check, as the orchestrator passed it, with what was wrong, `{"reply": "{\"status\": \"done\"}", "problem": "no field 'passed'"}`.
 
 A parallel has `branches`, how each ended: `done`, `failed` or `cancelled`. A foreach has `over`, the path of the file it read; `items`, as they were when it was reached; `index`, the path of its index; and `problem`, why the file could not be used. An item has `fields`, the item's object, and its outcome as `reply`, `reason` and `files`.
 
@@ -23,7 +23,7 @@ Runbook `runbook-review-fix`. State in `state.json`. Inputs:
 
 - brief: brief.md
 - repo: /path/to/repo
-- coder: main
+- reviewer: other
 - maxFixRounds: 1
 
 ## Log

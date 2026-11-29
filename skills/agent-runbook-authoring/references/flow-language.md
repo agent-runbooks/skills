@@ -10,19 +10,20 @@ from agent_runbooks import Runbook, StepFailed, end, files, foreach, parallel
 
 rb = Runbook()
 
-rb.inputs(brief=str, repo=str, coder='session', maxFixRounds=2)
+rb.inputs(brief=str, repo=str, reviewer='other', maxFixRounds=2)
 
-session = rb.executor('session', 'the model of the main session, high effort where the tool has one')
-other = rb.executor(
+careful = rb.executor('careful', 'decides which findings to fix, high effort where the tool has one')
+rb.executor(
     'other',
-    'a model from another vendor, through the tool that launches it, working directory = repo',
+    'reviews code, a model from another vendor than the orchestrator, through the tool that launches it, '
+    'working directory = repo',
 )
 
 # An illustration of the language, not a real runbook. A complete one: runbook-review-loop/ next to this file.
 
+# No executor: the orchestrator launches the step on the model its own settings pick.
 implement = rb.step(
     'implement',
-    executor=session,
     prompt='prompts/01-implement.md',
     reads=['brief.md', 'working tree'],
     writes=['implement.md'],
@@ -30,7 +31,6 @@ implement = rb.step(
 
 review = rb.step(
     'review',
-    executor=session,
     prompt='prompts/02-review.md',
     reads=['implement.md', 'fixes.index', 'working tree'],
     writes=['review.md'],
@@ -39,7 +39,7 @@ review = rb.step(
 
 triage = rb.step(
     'triage',
-    executor=session,
+    executor=careful,
     prompt='prompts/03-triage.md',
     writes=['triage.md', 'fixes.json'],
     reply={'to_fix': int},
@@ -47,7 +47,6 @@ triage = rb.step(
 
 fix = rb.step(
     'fix',
-    executor=session,
     prompt='prompts/04-fix.md',
     reads=['triage.md', 'rounds.md', 'working tree'],
     writes=['fix.md'],
@@ -63,16 +62,16 @@ ask_rounds = rb.human(
 
 
 def second_review(ctx):
-    """A branch: another vendor's review, or the main model's when that tool cannot run here."""
+    """A branch: the reviewer the run's input picks, or the orchestrator's own pick when that one cannot run here."""
     try:
-        return (yield review(executor=other))
+        return (yield review(executor=ctx.inputs.reviewer))
     except StepFailed:
         return (yield review())
 
 
 @rb.flow
 def main(ctx):
-    yield implement(executor=ctx.inputs.coder)
+    yield implement()
     budget, used = ctx.inputs.maxFixRounds, 0
     while True:
         reviews = yield parallel('reviews', a=review(), b=second_review)
@@ -101,7 +100,11 @@ The inputs of a run, by name. A type (`str`, `int`, `bool`) is a required input.
 
 ## `rb.executor(name, description)`
 
-Declares an executor and returns it for the steps to take: `coder = rb.executor('coder', '…')`. Its name is what `state.json`, the log and the launches record; it is letters, digits, `_ . -`, and a malformed or taken one raises `ValueError`. The description is what the orchestrator launches for it. The engine prints ``launch step `<call>` as a new subagent, executor `<name>`: <description>`` with every launch, so the orchestrator never looks it up, and the Execution rules say a subagent is launched through the orchestrator's own subagent tool unless the description names another. The description therefore holds only what differs: model, effort, working directory, another tool. Name a tool by what it is, with a harness's name for it in brackets at most: a description that says only `the Agent tool` runs in one harness. A step takes the executor, so it is declared before the steps that use it. A call picks another with `executor=`: `review(executor=other)`, or by name when a run input picks it, `implement(executor=ctx.inputs.coder)`.
+Declares an executor and returns it for the steps to take: `coder = rb.executor('coder', '…')`. Its name is what `state.json`, the log and the launches record; it is letters, digits, `_ . -`, and a malformed or taken one raises `ValueError`.
+
+An executor is optional: a step without one is launched as any subagent of the orchestrator's own, by its general settings. Declare one when the step needs launch settings of its own, or when the human's rules should match its kind of work. The description says what the executor does, `finds call sites, no judgement`, and names only what the step requires: a model, an effort, a working directory, another tool. A named model overrides the one the human picked, so name it only when the step needs that one: `the strongest model of the vendor, high effort`. A constraint narrows the choice without naming one: `a model from another vendor than the orchestrator`. The engine prints ``launch step `<call>` as a new subagent, executor `<name>`: <description>`` with every launch of its steps, so the orchestrator never looks it up.
+
+Name a tool by what it is, with a harness's name for it in brackets at most: a description that says only `the Agent tool` runs in one harness. A step takes the executor, so it is declared before the steps that use it. A call picks another with `executor=`: `review(executor=other)`, or by name when a run input picks it, `review(executor=ctx.inputs.reviewer)`.
 
 ## `rb.step(name, ...)`
 
@@ -111,7 +114,7 @@ Names of steps, groups and branch keys are letters, digits, `_ . -`, since they 
 
 Collection parameters `inputs`, `reads`, `writes` and `choices` take iterables, such as lists or tuples. A lone string raises `TypeError` naming the step and parameter. `rb.human(writes=...)` takes one file name as a string.
 
-- `executor`: what `rb.executor` of this `flow.py` returned. A name, or an executor of another `Runbook`, raises `TypeError`.
+- `executor`: what `rb.executor` of this `flow.py` returned, or nothing. A name, or an executor of another `Runbook`, raises `TypeError`. Without one the launch line names no executor, ``launch step `<call>` as a new subagent``, the call's record holds `"executor": null`, and its cell in the status and the final table is empty.
 - `prompt`: the step's prompt file, relative to the runbook directory.
 - `inputs`: what the launch message carries beyond `repo`, `run` and the files. A string is the name of a run input, passed with its value. A `(key, value)` pair is passed as it is. A call adds lines of its own, see the flow below.
 - `reply`: the fields the executor's JSON carries beyond `status`, each with a type, `{'passed': bool}`, or with the field's JSON Schema, `{'findings': {'type': 'integer', 'description': '…'}}`. A type is shorthand for `{'type': …}`: `bool`, `int`, `float`, `str`, `list`, `dict`. Anything else raises `TypeError` at declaration, and a field named `status` or `reason` raises `ValueError`: those are keys of the reply JSON. Any other name works, `id` and `files` included. From the fields the engine writes the reply's schema for each launch to `<run>/schemas/<NN>-<step>.json`, and the launch message gives its path as `reply schema: <path>`: the executor reads it, and a harness that can hold a subagent to a schema is given it. The schema is one closed object with every property required, `status`, `reason` and the fields, each field allowing null next to its own values: the form such harnesses accept for scalar fields. A `list` or `dict` shorthand gives an open array or object, which a harness that enforces schemas refuses: give such a field its full schema, `items` and closed `properties` included, or better, put the content in a file. A field's schema stands alone, without `$ref`. Its description says which go with which status, and the engine drops the nulls before recording. The flow reads the fields as `r.field`. A reply that is not one JSON object with a known `status`, or a `done` reply that lacks one of the fields or carries the wrong `type`, goes back to its executor once: `flow.py` prints a correction that the orchestrator sends into the executor's session, asking for the JSON only and not for the step's work again. A second such reply, or an executor that cannot be asked again, is recorded as `failed`, `invalid reply: <what is wrong>`, and reaches the flow as a failure. The check reads the schema written for that launch, not the current declaration. The engine checks nothing but the type: `enum`, `minimum` and the rest bind only where the harness enforces the schema, so the flow handles a value outside them. Keep to `type`, `enum` and `description` unless you know the harnesses the runbook runs in: some refuse a schema with `minimum` or `minLength` in it.
@@ -188,7 +191,7 @@ So the generator computes from `ctx` and what its yields return, and acts on the
 - A branch on what a step found is a reply field: the field is checked against the step's schema and recorded with the call, while a file is read again on every command and can change on disk in between. The engine does the same for the `over` of a foreach, see Groups.
 
 - `r = yield step(...)` launches the step and returns once its reply is `done`. `r` has the reply's fields as attributes, `r.findings`, and `r.choice` for a human step, and nothing else. What the engine knows of the call is read through two functions: `files(r)`, each name the launch wrote with its path, and `address(r)`, the call's address. Both take every result a yield returns and an item of a foreach, and raise `TypeError` for anything else.
-- Keyword arguments of a call are lines of its launch message. A JSON value is `<key>: <value>`: `round=used + 1` is `round: 1`. A result, or a dict or list holding results, passes its fields and files, see Files. `executor=` picks another executor for this call: what `rb.executor` returned, or the name of a declared one. An undeclared name, or any other value, stops the command as a defect of `flow.py`.
+- Keyword arguments of a call are lines of its launch message. A JSON value is `<key>: <value>`: `round=used + 1` is `round: 1`. A result, or a dict or list holding results, passes its fields and files, see Files. `executor=` picks an executor for this call: what `rb.executor` returned, or the name of a declared one. An undeclared name, or any other value, stops the command as a defect of `flow.py`.
 - A `failed` or `blocked` reply is thrown into the generator at that `yield` as `StepFailed`: `e.id` is the call's address, `e.status` and `e.reason` are the reply's, `e.reply` is the whole reply. A `try`/`except StepFailed` around the `yield` handles it. A failure no generator handles ends the run `failed`, and the human is pointed at `progress.md`. A generator raises `StepFailed('<reason>')` itself to fail its branch or item.
 - `return end('status', 'read <run>/checks.md')` ends the run. The second argument is what `flow.py` tells the orchestrator to report, with `<run>/checks.md` replaced by the latest `checks.md` in `main`'s scope and any other `<run>` by the run directory. A file written inside a group is not in that scope: name it through the result, `f'read {files(reviews.a)["review.md"]}'`. Returning anything else from `main` is a defect of `flow.py`. Describe every status under End of run in `SKILL.md`, `failed` included. Under the report, `flow.py` prints the run's final state as a markdown table for the human: each step with its executor, time, result and links to its files, the branches and items of a group indented under it. `flow.py <run> status [--tail N]` prints the same rows as plain text at any point of the run, and changes nothing.
 - A loop is a `while` with its budget in local variables: `budget, used = ctx.inputs.maxFixRounds, 0`, `used += 1` per round, `budget += a.rounds` when the human grants more. A retry is the same around a `try`/`except StepFailed`, counting its failures. Every loop has a budget and a way out: a human step, or a `return end(...)`.

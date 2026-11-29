@@ -15,7 +15,7 @@
       "kind": "step",
       "step": "implement",
       "status": "done",
-      "executor": "coder",
+      "executor": null,
       "reply": {},
       "note": null,
       "answer": null,
@@ -64,7 +64,7 @@
       "kind": "step",
       "step": "review",
       "status": "done",
-      "executor": "reviewer",
+      "executor": null,
       "reply": {
         "findings": 2
       },
@@ -130,7 +130,7 @@
       "kind": "step",
       "step": "fix",
       "status": "interrupted",
-      "executor": "coder",
+      "executor": null,
       "reply": null,
       "note": null,
       "answer": null,
@@ -179,7 +179,7 @@
       "kind": "step",
       "step": "fix",
       "status": "done",
-      "executor": "coder",
+      "executor": null,
       "reply": {},
       "note": null,
       "answer": null,
@@ -230,7 +230,7 @@
       "kind": "step",
       "step": "review",
       "status": "done",
-      "executor": "reviewer",
+      "executor": null,
       "reply": {
         "findings": 1
       },
@@ -321,7 +321,7 @@
       "kind": "step",
       "step": "fix",
       "status": "done",
-      "executor": "coder",
+      "executor": null,
       "reply": {},
       "note": null,
       "answer": null,
@@ -372,7 +372,7 @@
       "kind": "step",
       "step": "review",
       "status": "done",
-      "executor": "reviewer",
+      "executor": null,
       "reply": {
         "findings": 0
       },

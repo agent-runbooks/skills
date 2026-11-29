@@ -73,23 +73,23 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(
             rows(READY),
             """\
-✓  implement  coder
-✓  review  reviewer  findings: 2
-✓  fix@2  coder
-✓  review#2  reviewer  findings: 1
+✓  implement
+✓  review  findings: 2
+✓  fix@2
+✓  review#2  findings: 1
 ✓  ask-rounds  more rounds, rounds: 1
-✓  fix#2  coder
-✓  review#3  reviewer  findings: 0""",
+✓  fix#2
+✓  review#3  findings: 0""",
         )
 
     def test_run_waiting_for_the_human(self) -> None:
         self.assertEqual(
             rows(QUESTION),
             """\
-✓  implement  coder
-✓  review  reviewer  findings: 3
-✓  fix  coder
-✓  review#2  reviewer  findings: 1
+✓  implement
+✓  review  findings: 3
+✓  fix
+✓  review#2  findings: 1
 ?  ask-rounds  waiting for the human""",
         )
 
