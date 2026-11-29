@@ -1324,6 +1324,39 @@ class InputsTest(RunbookTestCase):
             [('main/picks/a', 'light'), ('main/picks/b', 'light'), ('main/picks/c', 'strong')],
         )
 
+    def test_a_launch_without_an_executor_names_none(self) -> None:
+        def declare(rb: Runbook) -> None:
+            _, light = executors(rb)
+            work = rb.step('work', prompt='prompts/a.md')
+            push = rb.step('push', prompt='prompts/b.md', side_effects='pushes a commit')
+
+            @rb.flow
+            def main(ctx):
+                yield parallel('picks', a=work(), b=work(executor=light), c=work(executor='strong'))
+                yield push()
+                return end('ready')
+
+        rb = self.runbook(declare)
+        out = self.start(rb)
+        self.assertEqual(
+            [line for line in out.splitlines() if line.startswith('launch step')],
+            [
+                'launch step `main/picks/a` as a new subagent',
+                'launch step `main/picks/b` as a new subagent, executor `light`: Light model',
+                'launch step `main/picks/c` as a new subagent, executor `strong`: Strong model',
+            ],
+        )
+        self.assertEqual(
+            [(c['id'], c['executor']) for c in self.state()['calls'] if c['kind'] == 'step'],
+            [('main/picks/a', None), ('main/picks/b', 'light'), ('main/picks/c', 'strong')],
+        )
+        self.reply(rb, 'main/picks/a')
+        self.reply(rb, 'main/picks/b')
+        out = self.reply(rb, 'main/picks/c')
+        self.assertEqual(
+            self.first_line(out), 'launch step `main/push` as a new subagent. Side effects: pushes a commit'
+        )
+
     def test_declared_pairs_are_one_line_each_as_a_call_s_inputs_are(self) -> None:
         def declare(rb: Runbook) -> None:
             strong, _ = executors(rb)
@@ -2850,7 +2883,7 @@ class DeclarationTest(RunbookTestCase):
     def test_a_step_takes_an_executor_this_runbook_returned(self) -> None:
         rb = self.runbook(lambda rb: None)
         foreign = Runbook().executor('strong', 'Strong model')
-        for executor in ('strong', foreign, None):
+        for executor in ('strong', foreign):
             with self.subTest(executor=executor):
                 with self.assertRaises(TypeError) as caught:
                     rb.step('work', executor=executor, prompt='prompts/a.md')  # type: ignore[arg-type]

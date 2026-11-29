@@ -27,7 +27,7 @@ imports agent_runbooks the same way from a copy next to it and from the package.
 
 from __future__ import annotations
 
-__version__ = '2.2.2'
+__version__ = '2.3.0'
 
 import sys
 
@@ -334,7 +334,7 @@ class Step:
     """A step an executor runs. Fields mirror the parameters of Runbook.step. Calling it is a call for the flow."""
 
     name: str
-    executor: Executor
+    executor: Executor | None
     prompt: str
     inputs: list[str | tuple[str, Any]] = field(default_factory=list)
     reply: dict[str, Any] = field(default_factory=dict)
@@ -1021,16 +1021,18 @@ class Replay:
                 schema=reply_schema(step.reply),
             )
             return Proposal(record, item=frame.item, call=call)
-        executor = step.executor if call.executor is None else self.rb.find_executor(call.executor)
-        if executor is None:
-            raise FlowError(f'`{address}`: executor {call.executor!r} is not declared in this flow.py')
+        executor = step.executor
+        if call.executor is not None:
+            executor = self.rb.find_executor(call.executor)
+            if executor is None:
+                raise FlowError(f'`{address}`: executor {call.executor!r} is not declared in this flow.py')
         record = CallRecord(
             id=address,
             attempt=attempt,
             kind='step',
             step=step.name,
             status='running',
-            executor=executor.name,
+            executor=executor.name if executor else None,
             inputs=inputs,
             files_in={**files_in, **passed},
             schema=reply_schema(step.reply),
@@ -1310,7 +1312,8 @@ def _read_items(
 
 TEXT = {
     # printed for the orchestrator
-    'launch': 'launch step `{label}` as a new subagent, executor `{executor}`: {spec}',
+    'launch': 'launch step `{label}` as a new subagent',
+    'launch_executor': ', executor `{executor}`: {spec}',
     'launch_together': '{count} steps to launch together, in one turn:',
     'launch_side_effects': '. Side effects: {side_effects}',
     'when_finishes': 'when it finishes: {command}',
@@ -1510,12 +1513,13 @@ class Renderer:
         record = proposal.record
         step = self.rb.steps[record.step]
         assert isinstance(step, Step)
-        executor = self.rb.executors.get(record.executor or '')
-        headline = TEXT['launch'].format(
-            label=record.label,
-            executor=record.executor,
-            spec=executor.description if executor else TEXT['missing_executor'],
-        )
+        headline = TEXT['launch'].format(label=record.label)
+        if record.executor is not None:
+            executor = self.rb.executors.get(record.executor)
+            headline += TEXT['launch_executor'].format(
+                executor=record.executor,
+                spec=executor.description if executor else TEXT['missing_executor'],
+            )
         if step.side_effects:
             headline += TEXT['launch_side_effects'].format(side_effects=step.side_effects)
         lines = [headline, TEXT['message_open'], *self._message(step, proposal), TEXT['message_close']]
@@ -2051,8 +2055,8 @@ class Runbook:
         self.input_spec = spec
 
     def executor(self, name: str, description: str) -> Executor:
-        """An executor for steps to take. description: what the orchestrator launches for it, such as model, tool,
-        effort, cwd; printed with every launch. The name is what state.json and the launches record."""
+        """An executor for steps to take. description: the work it does and the settings its steps need, such as
+        model, tool, effort, cwd; printed with every launch. The name is what state.json and the launches record."""
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError(f'executor {name!r}: the name must be letters, digits, _ . -')
         if name in self.executors:
@@ -2075,8 +2079,8 @@ class Runbook:
         self,
         name: str,
         *,
-        executor: Executor,
         prompt: str,
+        executor: Executor | None = None,
         inputs: Iterable[str | tuple[str, Any]] = (),
         reply: dict[str, Any] | None = None,
         reads: Iterable[str] = (),
@@ -2085,7 +2089,8 @@ class Runbook:
     ) -> Step:
         """A step an executor runs. The flow launches it with `r = yield step(...)`.
 
-        executor: what executor() returned; a call can pick another one, `step(executor=light)`.
+        executor: what executor() returned; a call can pick another one, `step(executor=light)`. Without one the
+        orchestrator launches the step as any subagent of its own, on the model its settings pick.
         inputs: names taken from the run's inputs, or (key, value) pairs passed as they are.
         reply: {field: type or JSON Schema of the field} the executor's JSON carries beyond status. The engine
         writes the reply's schema for the executor from it, and checks each field's presence and type.
@@ -2097,7 +2102,7 @@ class Runbook:
         side_effects: what the step does outside the tree; such a step is never relaunched without the human.
         """
         self._check_declaration(name, inputs=inputs, reads=reads, writes=writes)
-        if not isinstance(executor, Executor) or self.find_executor(executor) is None:
+        if executor is not None and (not isinstance(executor, Executor) or self.find_executor(executor) is None):
             raise TypeError(f'step {name!r}: executor is {executor!r}, not what executor() of this flow.py returned')
         reads, writes = list(reads), list(writes)
         _check_strings(name, 'prompt', [prompt])

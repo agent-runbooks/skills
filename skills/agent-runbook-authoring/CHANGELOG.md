@@ -2,6 +2,14 @@
 
 Versions of the engine, `references/agent_runbooks.py`, named `runbook.py` before 2.0.0. A major version changes the `flow.py` API and says what to change in an existing `flow.py`. Each release is tagged `agent-runbook-authoring/v<version>`.
 
+## 2.3.0
+
+A step can be declared without an executor: the orchestrator then launches it on the model its own settings pick. No change is required in an existing `flow.py`. A runbook takes the new Execution rules from `references/template.md`, and one that declares the engine from PyPI and has a step without an executor raises its pin to `agent-runbooks>=2.3.0,<3`.
+
+- `executor` of `rb.step` is optional. Such a step's launch line names no executor, its record in `state.json` holds `"executor": null`, and its cell in the status and the final table is empty.
+- An executor's description binds only what it names. The orchestrator picks the rest by its settings and the human's instructions, and never asks the human for a model.
+- The guidance asks an executor to name a model only when the step requires it. `runbook-review-loop` declares no executor.
+
 ## 2.2.2
 
 The links in the table that ends a run are URL-encoded, so a run directory with `#`, `)`, `<` or `%` in its path no longer gives a dead link. No change is required in an existing `flow.py`.

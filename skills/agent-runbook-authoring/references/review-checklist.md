@@ -38,7 +38,7 @@ Prompts:
 SKILL.md:
 
 - Inputs match `rb.inputs`, with a smoke input and its cleanup.
-- Every executor description names a model, and a launch tool only when it is not the orchestrator's own subagent tool. None depends on one harness's name for a tool.
+- A step has an executor only when it needs launch settings of its own, or when the human's rules should be able to match its kind of work. An executor description says what the executor does, names a model or an effort only when its steps need that one, and a launch tool only when it is not the orchestrator's own subagent tool. None depends on one harness's name for a tool.
 
 ## After the run: the run directory against flow.py
 
