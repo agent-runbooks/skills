@@ -60,6 +60,8 @@ The [runbook-viewer](skills/runbook-viewer) page follows a run live, with each s
   <img src="https://raw.githubusercontent.com/agent-runbooks/.github/main/assets/review-loop-run.gif" alt="A run of runbook-review-loop: the runbook-viewer page opens beside the agent session, the human clicks the second review to read its finding, answers the question, and after the run clicks through the last fix and the first review">
 </picture>
 
+Replay this run in your browser on [agent-runbooks.github.io](https://agent-runbooks.github.io/): pick the answer to its question, or kill the session and see a new one pick the run up.
+
 Compared with [Claude Code workflows](https://code.claude.com/docs/en/workflows), [Copilot dynamic workflows](https://docs.github.com/en/copilot/concepts/agents/dynamic-workflows) and code orchestrators such as [LangGraph](https://github.com/langchain-ai/langgraph) or [Mastra](https://mastra.ai):
 
 | | Runbook | Claude Code workflow | Copilot dynamic workflow | Code orchestrator |
