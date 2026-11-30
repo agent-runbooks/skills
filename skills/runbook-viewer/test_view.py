@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -853,7 +854,20 @@ class ServerTest(RunDirTestCase):
             csp = res.headers['Content-Security-Policy']
             body = res.read()
         self.assertIn("script-src 'self';", csp)
+        self.assertIn("font-src 'self';", csp)
         self.assertNotIn(b'<script>', body)
+
+    def test_fonts_are_served_from_the_viewer(self) -> None:
+        with urllib.request.urlopen(self.server.url) as res:
+            page = res.read().decode()
+        fonts = re.findall(r'url\(([^)]+\.woff2)\)', page)
+        self.assertEqual(fonts, ['InterVariable.woff2', 'JetBrainsMono-Regular.woff2'])
+        for name in fonts:
+            with self.subTest(font=name):
+                status, content_type, body = self.get('/' + name)
+                self.assertEqual((status, content_type), (200, 'font/woff2'))
+                with open(os.path.join(os.path.dirname(view.__file__), name), 'rb') as f:
+                    self.assertEqual(body, f.read())
 
     def test_foreign_host_is_refused(self) -> None:
         port = self.server.server_address[1]

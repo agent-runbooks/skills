@@ -5,7 +5,7 @@
 A skill gets copied as plain files into someone else's project and runs there with nothing installed. Everything it needs ships in its own folder:
 
 - Python code uses the standard library of Python 3.9 only; tests use `unittest`.
-- The viewer page loads only files from `skills/runbook-viewer/`; its Content-Security-Policy blocks every other origin. `marked.umd.js` is an upstream release copied as is: to update it, replace the whole file with a newer release and refresh `marked-LICENSE.md`.
+- The viewer page loads only files from `skills/runbook-viewer/`; its Content-Security-Policy blocks every other origin. `marked.umd.js`, `InterVariable.woff2` and `JetBrainsMono-Regular.woff2` are upstream releases copied as they are: to update one, replace the whole file with a newer release and refresh its licence file (`marked-LICENSE.md`, `Inter-LICENSE.txt`, `JetBrainsMono-LICENSE.txt`) and the version in the viewer's README.
 
 ## Python code
 
