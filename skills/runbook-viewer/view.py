@@ -64,12 +64,14 @@ STATIC = {
     '/': ('page.html', 'text/html; charset=utf-8'),
     '/marked.umd.js': ('marked.umd.js', 'text/javascript; charset=utf-8'),
     '/page.js': ('page.js', 'text/javascript; charset=utf-8'),
+    '/InterVariable.woff2': ('InterVariable.woff2', 'font/woff2'),
+    '/JetBrainsMono-Regular.woff2': ('JetBrainsMono-Regular.woff2', 'font/woff2'),
 }
 # Step outputs are written by agents that may have read untrusted text: no remote images to leak data through,
 # no javascript: links, nothing loaded from or sent to other origins.
 CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; "
-    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; "
+    "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 # Browsers slow the page's polling in a background tab to about once a minute: well under this.
 IDLE_MINUTES = 30
@@ -600,7 +602,7 @@ def summary(call: dict[str, Any]) -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
-    """Serves the page, the library, /api/state and /api/file for the run in self.server.run."""
+    """Serves the page, its library and fonts, /api/state and /api/file for the run in self.server.run."""
 
     def log_message(self, format: str, *args: Any) -> None:
         pass

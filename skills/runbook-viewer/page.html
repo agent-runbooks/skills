@@ -5,242 +5,405 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Runbook run</title>
 <style>
+@font-face { font-family: Inter; font-weight: 100 900; font-display: swap; src: url(InterVariable.woff2) format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400; font-display: swap; src: url(JetBrainsMono-Regular.woff2) format("woff2"); }
 :root {
-  --bg: #f3f3f4;
-  --panel: #ffffff;
-  --ink: #18181b;
-  --muted: #66666f;
-  --rule: #dcdce0;
-  --select: #e9e9ec;
-  --done: #66666f;
-  --ok: #2c7548;
-  --running: #2457c5;
-  --waiting: #8f520c;
-  --failed: #b3312f;
-  --add-bg: #dff1e3;
-  --del-bg: #f8e1df;
-  --mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
-  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --ground: #eef1f7;
+  --paper: #ffffff;
+  --ink: #131b33;
+  --muted: #56617a;
+  --rule: #dce1ec;
+  --line: #2a45d6;
+  --ahead: #c2c9da;
+  --wait: #8a5200;
+  --wait-fill: #f7a23b;
+  --wait-bg: #fff3d9;
+  --fail: #c2352a;
+  --fail-bg: #fdeae7;
+  --ok: #1c7a4e;
+  --select: color-mix(in srgb, var(--line) 10%, transparent);
+  --hover: color-mix(in srgb, var(--ink) 5%, transparent);
+  --code-bg: #f2f4f9;
+  --add-bg: #dcf3e3;
+  --del-bg: #fbe2df;
+  --node-y: 18px;
+  --push: .45s cubic-bezier(.32, .72, 0, 1);
+  --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #131314;
-    --panel: #19191b;
-    --ink: #e4e4e7;
-    --muted: #8b8b93;
-    --rule: #2a2a2e;
-    --select: #232327;
-    --done: #9a9aa2;
-    --ok: #7cc492;
-    --running: #8ab4f8;
-    --waiting: #e2a55a;
-    --failed: #ec7b72;
-    --add-bg: #18301f;
-    --del-bg: #3a2020;
+    --ground: #0a0d15;
+    --paper: #10141e;
+    --ink: #eceef3;
+    --muted: #8a91a3;
+    --rule: #232a39;
+    --line: #88a2ff;
+    --ahead: #333c50;
+    --wait: #f7a23b;
+    --wait-bg: rgba(247, 162, 59, .12);
+    --fail: #ff8a7c;
+    --fail-bg: color-mix(in srgb, var(--fail) 15%, transparent);
+    --ok: #6fd0c8;
+    --select: color-mix(in srgb, var(--line) 16%, transparent);
+    --hover: color-mix(in srgb, var(--ink) 6%, transparent);
+    --code-bg: #161b27;
+    --add-bg: #12301f;
+    --del-bg: #3a1d22;
   }
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
+/* The narrow page parks its drawer off to the right. The body clips it, so nothing can scroll the page over to it. */
+html { overflow: hidden; }
 body {
-  background: var(--bg);
-  color: var(--ink);
-  font: 14px/1.5 var(--sans);
+  position: relative;
+  overflow: clip;
   display: flex;
   flex-direction: column;
+  background: var(--paper);
+  color: var(--ink);
+  font: 14px/1.45 var(--sans);
+  -webkit-font-smoothing: antialiased;
 }
 button { font: inherit; color: inherit; }
-:focus-visible { outline: 2px solid var(--running); outline-offset: 1px; }
+:focus-visible { outline: 2px solid var(--line); outline-offset: 1px; }
+/* Code is shown as written: no => or != drawn as one glyph. */
+:is(pre, code, .log, .inputs, .doc-name, .file-link) { font-variant-ligatures: none; }
+[hidden] { display: none !important; }
 
-header {
-  padding: 14px 20px 12px;
-  border-bottom: 1px solid var(--rule);
-}
-.title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-family: var(--mono); }
-.title h1 { font-size: 16px; margin: 0; font-weight: 600; }
-.title #runbook { color: var(--muted); }
-#status {
-  font-size: 12px;
-  line-height: 1;
-  padding: 4px 9px;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  color: var(--muted);
-  background: color-mix(in srgb, currentColor 12%, transparent);
-}
-#status.chip-ok { color: var(--ok); }
-#status.chip-attention { color: var(--waiting); }
-#status.chip-failed { color: var(--failed); }
-#status:empty { display: none; }
-.inputs-box { margin: 8px 0 0; font: 12px/1.45 var(--mono); }
-.inputs-box summary { cursor: pointer; width: fit-content; max-width: 100%; }
-.inputs-box summary span { color: var(--muted); margin-left: 6px; }
-.inputs-box[open] summary span { display: none; }
-.inputs {
-  margin: 6px 0 0;
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 1px 12px;
-  font: 12px/1.45 var(--mono);
-}
-.inputs dt { color: var(--muted); }
-.inputs dd { margin: 0; overflow-wrap: anywhere; }
-.notice { color: var(--failed); font: 12px var(--mono); margin-top: 6px; }
-
-main {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(300px, 36%) minmax(0, 1fr);
-}
-nav {
-  border-right: 1px solid var(--rule);
-  overflow: auto;
-  padding: 10px 0 20px;
-}
-.nav-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0 20px 6px;
-}
-.label { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-#follow {
-  border: 1px solid var(--rule);
-  background: transparent;
-  border-radius: 4px;
-  padding: 1px 8px;
-  font-size: 12px;
-  cursor: pointer;
-}
-#follow[aria-pressed="true"] { color: var(--muted); cursor: default; }
-
-.rows { display: grid; grid-template-columns: auto auto auto auto minmax(0, 1fr); font: 13px/1.4 var(--mono); }
-.row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; cursor: pointer; }
-.row > span { padding: 3px 0 3px 10px; white-space: nowrap; }
-.row > span:first-child { padding-left: 20px; }
-.row > span:last-child { padding-right: 20px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
-.row:hover, .row.selected { background: var(--select); }
-.row.selected { box-shadow: inset 3px 0 0 var(--running); }
-.row:focus-visible { outline-offset: -2px; }
-.row .exec { color: var(--muted); }
-.row .dur { text-align: right; font-variant-numeric: tabular-nums; }
-.row .step { color: var(--muted); }
-/* Rows and group headers are indented one level per group around them. */
-.row > .name, .group-head > span:last-child { padding-left: calc(10px + var(--depth, 0) * 16px); }
-.group-head { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; font-size: 12px; color: var(--muted); }
-.group-head > span:last-child {
-  grid-column: 2 / -1;
-  padding-top: 7px;
-  padding-bottom: 2px;
-  padding-right: 20px;
+/* One row: the run, its runbook, the status, and on the right the follow mark or the way back, and the clock. */
+header { padding: 9px 24px; border-bottom: 1px solid var(--rule); }
+.title { display: flex; align-items: center; gap: 12px; min-height: 30px; }
+.title h1 {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.mark-not_started, .row.not_started > span { color: var(--muted); }
-.mark-done { color: var(--done); }
-.mark-running { color: var(--running); }
-.mark-waiting { color: var(--waiting); font-weight: 700; }
-.mark-failed, .mark-blocked, .mark-interrupted, .mark-cancelled { color: var(--failed); }
-.row.waiting > span, .row.waiting > span:last-child { color: var(--waiting); }
-.mark-running.live { animation: pulse 1.6s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: .25; } }
-@media (prefers-reduced-motion: reduce) { .mark-running.live { animation: none; } }
-
-.files { margin: 18px 0 0; }
-.files .label { padding: 0 20px 4px; display: block; }
-.file-link {
-  display: block;
-  width: 100%;
-  text-align: left;
+#runbook { flex: 0 9999 auto; min-width: 0; color: var(--muted); font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#status {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 5px 11px;
+  border-radius: 999px;
+  color: var(--paper);
+  background: var(--line);
+}
+#status.chip-ok { background: var(--ok); }
+#status.chip-attention { background: var(--wait-fill); color: #1a1205; }
+#status.chip-ended { background: var(--ink); color: var(--paper); }
+#status.chip-failed { background: var(--fail); }
+#status:empty, #elapsed:empty { display: none; }
+.right { margin-left: auto; flex: none; display: flex; align-items: center; gap: 12px; }
+#elapsed { color: var(--muted); font-variant-numeric: tabular-nums; }
+#live { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--line); }
+#live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: pulse 1.8s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+#follow {
   border: 0;
-  background: transparent;
-  padding: 2px 20px;
-  font: 13px/1.5 var(--mono);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--paper);
+  background: var(--line);
   cursor: pointer;
 }
-.file-link:hover, .file-link.selected { background: var(--select); }
-.file-link.selected { box-shadow: inset 3px 0 0 var(--running); }
-.empty { padding: 0 20px; color: var(--muted); font-size: 13px; }
+.notice { margin-top: 6px; padding: 6px 10px; border-radius: 8px; color: var(--fail); background: var(--fail-bg); font-size: 12.5px; }
 
-#detail { overflow: auto; padding: 16px 28px 40px; background: var(--panel); }
-.detail-head { font: 600 15px var(--mono); margin: 0 0 10px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
-.detail-head .meta { font-weight: 400; color: var(--muted); font-size: 13px; }
-.ask {
-  border-left: 3px solid var(--waiting);
-  padding: 8px 14px;
-  margin: 0 0 16px;
-  background: var(--bg);
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(250px, 340px) minmax(0, 1fr); }
+nav { background: var(--ground); border-right: 1px solid var(--rule); overflow: auto; padding: 12px 10px 24px; scrollbar-width: thin; }
+#attention { display: none; }
+/* What belongs to the whole run, the inputs and the run's files, as one row of chips over the steps. */
+.run-links { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 6px 14px; }
+#run-files { display: contents; }
+.file-link {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  cursor: pointer;
 }
-.ask strong { color: var(--waiting); }
-.ask p { margin: 4px 0; }
-.log {
-  font: 12px/1.55 var(--mono);
+.file-link:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); }
+.file-link.selected { background: var(--select); color: var(--line); box-shadow: inset 0 0 0 1.5px var(--line); }
+.nav-head { padding: 0 8px 6px 10px; }
+.label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+
+.rows { display: flex; flex-direction: column; }
+.row { display: flex; border-radius: 10px; cursor: pointer; padding-right: 10px; }
+.row:hover { background: var(--hover); }
+.row.selected { background: var(--select); }
+.row:focus-visible { outline-offset: -2px; }
+
+/* The line runs at x = 14.5px. A member of a group sits 18px per level to its right, on a stub off its group's line.
+   An item or a branch with groups in it carries a line of its own down from its station: .sub, one level in. */
+.rail { position: relative; flex: none; align-self: stretch; width: calc(31px + var(--depth) * 18px); }
+.rail::before, .rail::after, .sub { content: ""; position: absolute; left: 13px; width: 3px; background: var(--ahead); }
+.rail::before, .sub-t { top: 0; height: var(--node-y); }
+.rail::after, .sub-b { top: var(--node-y); bottom: 0; }
+.rail.ta::before, .rail.tb::after, .sub.on { background: var(--line); }
+/* A run that ended: its line stops at .end, and the rows after it, deeper in a group, are .off it. */
+.rail.end::after, .rail.off::before, .rail.off::after { display: none; }
+.rows > :first-child .rail::before { display: none; }
+.sub { left: calc(13px + var(--level) * 18px); }
+/* A line stops short of its last row's station when the row hangs off it: the stub curves away from there. */
+.rail.hang::before, .sub-end { height: calc(var(--node-y) - 10px); }
+.stub {
+  position: absolute;
+  left: calc(13px + (var(--depth) - 1) * 18px);
+  top: calc(var(--node-y) - 12px);
+  width: 19.5px;
+  height: 13.5px;
+  border: solid var(--ahead);
+  border-width: 0 0 3px 3px;
+  border-radius: 0 0 0 11px;
+}
+.stub.on { border-color: var(--line); }
+.node {
+  position: absolute;
+  z-index: 1;
+  left: calc(14.5px + var(--depth) * 18px);
+  top: var(--node-y);
+  translate: -50% -50%;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 3px solid var(--ahead);
+  background: var(--ground);
+  font: 700 0/1 var(--sans);
+  font-style: normal;
+  color: transparent;
+  display: grid;
+  place-items: center;
+}
+/* A status the page does not know keeps the pale ring. */
+.n-done, .junction { border-color: var(--line); }
+.junction.n-not_started { border-color: var(--ahead); }
+/* A running step turns: a pale ring with an arc of the line's colour going round its station dot. */
+.n-running {
+  width: 19px;
+  height: 19px;
+  border-color: color-mix(in srgb, var(--line) 28%, var(--ground));
+  border-top-color: var(--line);
+  background: radial-gradient(circle, var(--line) 0 3px, var(--ground) 3.6px);
+  animation: spin .9s linear infinite;
+}
+.n-waiting, .n-failed, .n-interrupted, .n-cancelled, .n-blocked { width: 19px; height: 19px; border: 0; font-size: 12px; }
+.n-waiting { background: var(--wait-fill); color: #1a1205; }
+.n-failed, .n-interrupted, .n-cancelled, .n-blocked { background: var(--fail); color: var(--paper); }
+.junction { width: 11px; height: 11px; border-radius: 2px; border-width: 2.5px; rotate: 45deg; }
+@keyframes spin { to { rotate: 360deg; } }
+
+/* The head's extra space on top stays inside it: a margin would break the line. */
+.group-head { --node-y: 20px; display: flex; padding-right: 10px; }
+.group-head .body { padding: 9px 0 4px 2px; }
+.gh { display: block; font-size: 13px; color: var(--muted); }
+.gh b { color: var(--ink); font-weight: 600; font-size: 14px; }
+.gh-counts { display: block; font-size: 12.5px; color: var(--muted); }
+
+.body { flex: 1; min-width: 0; padding: 7px 0 8px 2px; }
+.l1 { display: flex; align-items: baseline; gap: 10px; }
+.name { min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step { font-weight: 400; color: var(--muted); }
+.l1 .dur { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.l2 { display: flex; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.exec { flex: none; padding: 0 6px; border-radius: 5px; font-size: 12.5px; color: var(--muted); background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.note { overflow: hidden; text-overflow: ellipsis; }
+.row.running .dur { color: var(--line); font-weight: 600; }
+.row.waiting :is(.dur, .note) { color: var(--wait); font-weight: 600; }
+.row:is(.failed, .interrupted, .cancelled, .blocked) .note { color: var(--fail); }
+.row.not_started .name { color: var(--muted); font-weight: 500; }
+.tail {
+  height: 26px;
+  margin-left: 13px;
+  width: 3px;
+  background: repeating-linear-gradient(to bottom, var(--ahead) 0 5px, transparent 5px 9px);
+  mask-image: linear-gradient(to bottom, #000, transparent);
+}
+
+.empty { color: var(--muted); font-size: 13.5px; padding: 0 10px; }
+
+#detail { overflow: auto; padding: 22px 32px 48px; scrollbar-width: thin; }
+#detail .empty { padding: 0; }
+.drawer-bar { display: none; }
+.detail-top, .block-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 14px; }
+.detail-head { margin: 0; font-size: 20px; line-height: 1.2; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.block-head { margin: 0; font-size: 16px; font-weight: 600; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.m {
+  font-size: 12.5px;
+  line-height: 1;
+  padding: 5px 10px;
+  border-radius: 999px;
   color: var(--muted);
-  margin: 0 0 18px;
-  padding: 0;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.m-status { font-weight: 600; }
+.m-status.s-done { color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, transparent); }
+.m-status.s-running { color: var(--line); background: var(--select); }
+.m-status.s-waiting { color: var(--wait); background: var(--wait-bg); }
+.m-status:is(.s-failed, .s-interrupted, .s-cancelled, .s-blocked) { color: var(--fail); background: var(--fail-bg); }
+.ask { max-width: 72ch; margin: 0 0 20px; padding: 16px 20px; border-radius: 14px; background: var(--wait-bg); }
+.ask-k { font-size: 12.5px; font-weight: 700; color: var(--wait); }
+.ask-q { margin: 4px 0 8px; font-size: 16px; line-height: 1.45; font-weight: 500; overflow-wrap: anywhere; }
+.ask-h { margin: 0; font-size: 13px; color: var(--muted); }
+.inputs { max-width: 96ch; margin: 4px 0 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); font: 12.5px/1.55 var(--mono); }
+.inputs :is(dt, dd) { padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.inputs dt { padding-right: 24px; color: var(--muted); }
+.inputs dd { margin: 0; overflow-wrap: anywhere; }
+.inputs .none { color: var(--muted); font-family: var(--sans); }
+.log {
   list-style: none;
+  margin: 0 0 18px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--code-bg);
+  font: 12px/1.6 var(--mono);
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
-.doc { border-top: 1px solid var(--rule); padding-top: 10px; margin-top: 18px; }
-.doc:first-of-type { margin-top: 0; }
-.doc-name { font: 12px var(--mono); color: var(--muted); margin-bottom: 6px; }
-.block + .block { border-top: 2px solid var(--rule); margin-top: 28px; padding-top: 4px; }
-.block-head { font: 600 14px var(--mono); margin: 10px 0 8px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
-.block-head .meta { font-weight: 400; color: var(--muted); font-size: 12px; }
+.doc + .doc { margin-top: 24px; }
+.doc-name { font: 12px var(--mono); color: var(--muted); padding-bottom: 6px; margin-bottom: 12px; border-bottom: 1px solid var(--rule); }
+.block + .block { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--rule); }
 
-.md { max-width: 80ch; overflow-wrap: break-word; }
-.md h1, .md h2, .md h3, .md h4 { line-height: 1.25; margin: 1.2em 0 .4em; }
-.md h1 { font-size: 20px; }
-.md h2 { font-size: 16px; }
-.md h3, .md h4 { font-size: 14px; }
+.md { max-width: 72ch; font-size: 15px; line-height: 1.6; overflow-wrap: break-word; }
 .md > :first-child { margin-top: 0; }
-.md a { color: var(--running); }
-.md code { font: 12.5px var(--mono); background: var(--select); padding: 0 4px; border-radius: 3px; }
+.md :is(h1, h2, h3, h4) { line-height: 1.25; margin: 1.5em 0 .5em; font-weight: 600; letter-spacing: -.005em; }
+.md h1 { font-size: 22px; }
+.md h2 { font-size: 18px; }
+.md :is(h3, h4) { font-size: 15.5px; }
+.md a { color: var(--line); }
+.md code { font: 12.5px var(--mono); background: var(--code-bg); padding: 1px 5px; border-radius: 5px; }
 .md pre code { background: none; padding: 0; }
-.md table { border-collapse: collapse; font-size: 13px; display: block; overflow-x: auto; }
-.md th, .md td { border: 1px solid var(--rule); padding: 3px 8px; text-align: left; vertical-align: top; }
-.md blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--rule); color: var(--muted); }
+.md table { border-collapse: collapse; display: block; overflow-x: auto; font-size: 13.5px; }
+.md :is(th, td) { border-bottom: 1px solid var(--rule); padding: 5px 12px 5px 0; text-align: left; vertical-align: top; }
+.md blockquote { margin: 0; padding-left: 14px; border-left: 3px solid var(--ahead); color: var(--muted); }
 pre {
-  font: 12.5px/1.5 var(--mono);
-  background: var(--bg);
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  padding: 10px 12px;
+  margin: 0 0 1em;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--code-bg);
+  font: 12.5px/1.55 var(--mono);
   overflow-x: auto;
   white-space: pre;
 }
-.raw { white-space: pre-wrap; overflow-wrap: anywhere; }
-.diff span { display: block; }
+pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The lines sit in a box as wide as the longest of them or the pre: a line's background spans the scrolled width. */
+.diff .lines { display: block; width: max-content; min-width: 100%; }
+.diff .lines > span { display: block; }
 .diff .add { background: var(--add-bg); }
 .diff .del { background: var(--del-bg); }
-.diff .hunk { color: var(--running); }
+.diff .hunk { color: var(--line); }
 .diff .head { color: var(--muted); }
 
-@media (max-width: 899px) {
-  main { display: block; overflow: auto; }
-  nav { border-right: 0; border-bottom: 1px solid var(--rule); overflow: visible; }
-  #detail { overflow: visible; padding: 16px 20px 40px; }
+/* A narrow page shows the list alone, and the detail slides over everything as a drawer. */
+@media (max-width: 620px) {
+  header { padding: 9px 18px; }
+  #runbook, #follow { display: none; }
+  #live { gap: 0; font-size: 0; }
+  .right { gap: 8px; }
+  /* The question pinned over the list already says the run waits for an answer. */
+  body.has-ask #status { display: none; }
+  /* A followed row scrolled into view lands below the pinned question, not under it. */
+  body.has-ask nav { scroll-padding-top: 108px; }
+  .inputs { grid-template-columns: minmax(0, 1fr); }
+  .inputs dt { padding-bottom: 0; border-bottom: 0; }
+  .inputs dd { padding-top: 2px; }
+  main { display: block; }
+  nav { height: 100%; border-right: 0; }
+  #attention {
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    width: 100%;
+    margin: 0 0 14px;
+    padding: 10px 34px 10px 14px;
+    border: 0;
+    border-radius: 12px;
+    background: linear-gradient(var(--wait-bg), var(--wait-bg)), var(--ground);
+    box-shadow: 0 -12px 0 var(--ground), 0 6px 10px 2px var(--ground);
+    text-align: left;
+    cursor: pointer;
+  }
+  #attention::after { content: "›"; position: absolute; right: 14px; top: 50%; translate: 0 -55%; font-size: 22px; color: var(--wait); }
+  #attention span { display: block; }
+  .at-k { font-size: 12.5px; font-weight: 700; color: var(--wait); }
+  #attention .at-s { display: inline; margin-left: 6px; font-weight: 400; color: var(--muted); }
+  #attention .at-q { margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  /* The push of a phone's navigation: the drawer decelerates in from the right while the header and the list slide
+     a quarter of the way out under it and dim. Going back plays the same in reverse. */
+  #detail {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    background: var(--paper);
+    padding: 0 18px 40px;
+    translate: 100% 0;
+    visibility: hidden;
+    box-shadow: -1px 0 0 var(--rule), -24px 0 48px rgb(0 0 0 / .22);
+    transition: translate var(--push), visibility 0s .45s;
+  }
+  body.detail-open #detail { translate: 0 0; visibility: visible; transition: translate var(--push); }
+  header, nav { transition: translate var(--push), filter var(--push); }
+  /* Under the drawer the header and the list leave the tab order too, once it covers them. */
+  body.detail-open :is(header, nav) {
+    translate: -25% 0;
+    filter: brightness(.78);
+    visibility: hidden;
+    transition: translate var(--push), filter var(--push), visibility 0s .45s;
+  }
+  .drawer-bar {
+    display: flex;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0 -18px 16px;
+    padding: 8px;
+    background: var(--paper);
+    border-bottom: 1px solid var(--rule);
+  }
+  .back { border: 0; background: transparent; border-radius: 8px; padding: 6px 12px 6px 8px; font-weight: 600; color: var(--line); cursor: pointer; }
+  .back::before { content: "‹"; margin-right: 6px; font-size: 18px; line-height: 0; }
+  .back:hover { background: var(--hover); }
 }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
 <header>
-  <div class="title"><h1 id="name">…</h1><span id="runbook"></span><span id="status"></span></div>
-  <details class="inputs-box">
-    <summary>inputs <span id="inputs-names"></span></summary>
-    <dl class="inputs" id="inputs"></dl>
-  </details>
+  <div class="title">
+    <h1 id="name">…</h1><span id="runbook"></span><span id="status"></span>
+    <span class="right"><span id="live" title="The page follows the run: it shows the step that is running or waits for an answer." hidden>Live</span><button id="follow" type="button" hidden>Back to live step</button><span id="elapsed" class="dur"></span></span>
+  </div>
   <div class="notice" id="notice" hidden></div>
 </header>
 <main>
   <nav>
-    <div class="nav-head"><span class="label">Steps</span><button id="follow" type="button" aria-pressed="true">following</button></div>
+    <button id="attention" type="button" hidden></button>
+    <div class="run-links"><button id="inputs-link" type="button" class="file-link">Inputs</button><span id="run-files"></span></div>
+    <div class="nav-head"><span class="label">Steps</span></div>
     <div class="rows" id="calls"></div>
-    <div class="files"><span class="label">Run files</span><div id="run-files"></div></div>
   </nav>
-  <section id="detail" aria-live="polite"></section>
+  <section id="detail">
+    <div class="drawer-bar"><button type="button" class="back" data-back>Steps</button></div>
+    <div id="detail-body" aria-live="polite"></div>
+  </section>
 </main>
 <script src="marked.umd.js"></script>
 <script src="page.js"></script>
