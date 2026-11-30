@@ -22,7 +22,7 @@ Above the steps is a row of chips: "Inputs", the run's inputs as a table, then t
 
 The page refreshes every two seconds and follows the run, jumping to the running step or to the question waiting for an answer, with "Live" in the header. Clicking a row or a chip stops that, and "Back to live step", or "Back to last step" while no step is open, turns it back on. The page only shows the run. The orchestrator's questions are answered in the chat.
 
-On a window 620px wide or narrower the steps fill the page, and a click opens the row's detail in a panel that slides over it. "Steps" at its top, or Escape, slides it back and turns following on. While a step waits for an answer, its question is pinned over the steps.
+On a window 620px wide or narrower the steps fill the page, and a click opens the row's detail in a panel that slides over it. "Steps" at its top, Escape or the browser's Back button slides it back and turns following on. While a step waits for an answer, its question is pinned over the steps.
 
 ## Usage
 

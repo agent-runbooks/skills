@@ -39,6 +39,8 @@ let navKey = null;
 let attentionHtml = '';
 // Set while the drawer slides away: the detail keeps what it shows until then.
 let closing = null;
+// Set from setFollow's history.back() until its popstate, so a second activation does not leave the page.
+let goingBack = false;
 const fileCache = new Map();
 
 const $ = (id) => document.getElementById(id);
@@ -112,10 +114,18 @@ function readHash() {
   return null;
 }
 
-function writeHash(target) {
+// With `push`, a new history entry, so that Back closes the drawer it opens. Without it, the current entry's address
+// is replaced and the entry keeps its state, pushed or not.
+function writeHash(target, push) {
   const hash = target.kind === 'inputs' ? 'inputs' :
     new URLSearchParams(target.kind === 'row' ? { row: target.id } : { file: target.name });
-  history.replaceState(null, '', '#' + hash);
+  if (push) history.pushState({ panel: true }, '', '#' + hash);
+  else history.replaceState(history.state, '', '#' + hash);
+}
+
+// The current history entry is one this page pushed to open the drawer.
+function pushedEntry() {
+  return Boolean(history.state && history.state.panel);
 }
 
 // The detail is a drawer over the list on a narrow page.
@@ -123,29 +133,40 @@ function isDrawer() {
   return getComputedStyle($('detail')).position === 'absolute';
 }
 
-function select(target) {
+// Brings the page to `target`, or to following when it is null, without writing the address. A drawer that closes
+// keeps what it shows while it slides away, and only then takes the followed step.
+function show(target) {
   clearTimeout(closing);
   closing = null;
-  follow = false;
-  selection = target;
-  writeHash(target);
-  render();
-}
-
-function setFollow() {
-  follow = true;
-  history.replaceState(null, '', location.pathname);
-  render();
-}
-
-// Back from the drawer: it keeps what it shows while it slides away, and only then takes the followed step.
-function closeDrawer() {
-  if (isDrawer() && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    clearTimeout(closing);
-    closing = setTimeout(() => { closing = null; render(); }, DRAWER_MS);
-    pendingKey = null;
+  if (target) {
+    follow = false;
+    selection = target;
+  } else {
+    if (document.body.classList.contains('detail-open') && isDrawer() &&
+        !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      closing = setTimeout(() => { closing = null; render(); }, DRAWER_MS);
+      pendingKey = null;
+    }
+    follow = true;
   }
-  setFollow();
+  render();
+}
+
+function select(target) {
+  writeHash(target, isDrawer() && !document.body.classList.contains('detail-open') && !pushedEntry());
+  show(target);
+}
+
+// An entry this page pushed is left by going back, and the popstate handler does the rest.
+function setFollow() {
+  if (goingBack) return;
+  if (pushedEntry()) {
+    goingBack = true;
+    history.back();
+    return;
+  }
+  history.replaceState(null, '', location.pathname);
+  show(null);
 }
 
 function sameSelection(a, b) {
@@ -523,10 +544,14 @@ $('run-files').addEventListener('click', (e) => {
 $('inputs-link').addEventListener('click', () => select({ kind: 'inputs' }));
 $('attention').addEventListener('click', (e) => select({ kind: 'row', id: e.currentTarget.dataset.row }));
 $('follow').addEventListener('click', () => { if (!follow) setFollow(); });
-$('detail').addEventListener('click', (e) => { if (e.target.closest('[data-back]')) closeDrawer(); });
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && document.body.classList.contains('detail-open') && isDrawer()) closeDrawer();
+$('detail').addEventListener('click', (e) => {
+  if (e.target.closest('[data-back]') && document.body.classList.contains('detail-open')) setFollow();
 });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('detail-open') && isDrawer()) setFollow();
+});
+window.addEventListener('popstate', () => { goingBack = false; show(readHash()); });
+window.addEventListener('pageshow', () => { goingBack = false; });
 
 const fromHash = readHash();
 if (fromHash) { follow = false; selection = fromHash; }
